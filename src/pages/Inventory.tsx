@@ -40,12 +40,14 @@ import {
 import { Plus, Search, Package, Pencil, Trash2, AlertTriangle, Download } from 'lucide-react';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
-import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import { Badge } from '@/src/components/ui/badge';
 import { doc, setDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { firestore } from '@/src/lib/firebase';
 import { useTranslation } from '@/src/lib/i18n';
+import { PdfExportDialog } from '@/src/components/PdfExportDialog';
+import { formatEtb, preparePdfExport, safeNumber, type PdfExportPayload } from '@/src/lib/pdf';
 
 
 export default function Inventory() {
@@ -67,6 +69,7 @@ export default function Inventory() {
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [search, setSearch] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [pdfExport, setPdfExport] = useState<PdfExportPayload | null>(null);
 
   const filteredProducts = products?.filter(p => 
     p.name.toLowerCase().includes(search.toLowerCase())
@@ -78,39 +81,45 @@ export default function Inventory() {
       return;
     }
 
-    const doc = new jsPDF();
-    
-    // Add Title & Header Info
-    doc.setFontSize(18);
-    doc.text('ULLE POS - Inventory Report', 14, 20);
-    
-    doc.setFontSize(10);
-    doc.text(`Generated on: ${format(new Date(), 'yyyy-MM-dd HH:mm')}`, 14, 28);
-    if (currentCompany?.name) {
-      doc.text(`Company: ${currentCompany.name}`, 14, 34);
+    try {
+      const doc = new jsPDF();
+
+      // Add Title & Header Info
+      doc.setFontSize(18);
+      doc.text('ULLE POS - Inventory Report', 14, 20);
+
+      doc.setFontSize(10);
+      doc.text(`Generated on: ${format(new Date(), 'yyyy-MM-dd HH:mm')}`, 14, 28);
+      if (currentCompany?.name) {
+        doc.text(`Company: ${currentCompany.name}`, 14, 34);
+      }
+
+      const headers = [['Product ID', 'Name', 'Quantity', 'Unit', 'Cost Price (ETB)', 'Low Stock Alert']];
+      const rows = products.map((p) => [
+        p.id || '-',
+        p.name || '-',
+        String(safeNumber(p.quantity)),
+        p.unit || 'pcs',
+        formatEtb(p.costPrice),
+        String(safeNumber(p.lowStockThreshold)),
+      ]);
+
+      autoTable(doc, {
+        startY: 40,
+        head: headers,
+        body: rows,
+        theme: 'striped',
+        headStyles: { fillColor: [79, 70, 229] },
+        styles: { fontSize: 9 },
+      });
+
+      const exportData = preparePdfExport(doc, `inventory_report_${format(new Date(), 'yyyy-MM-dd')}.pdf`);
+      setPdfExport(exportData);
+      toast.success('Inventory PDF ready to download');
+    } catch (err) {
+      console.error('Inventory PDF generation failed:', err);
+      toast.error('Failed to generate Inventory PDF');
     }
-    
-    const headers = [['Product ID', 'Name', 'Quantity', 'Unit', 'Cost Price (ETB)', 'Low Stock Alert']];
-    const rows = products.map(p => [
-      p.id || '',
-      p.name,
-      p.quantity.toString(),
-      p.unit || 'pcs',
-      p.costPrice.toLocaleString() + ' ETB',
-      p.lowStockThreshold.toString()
-    ]);
-
-    (doc as any).autoTable({
-      startY: 40,
-      head: headers,
-      body: rows,
-      theme: 'striped',
-      headStyles: { fillColor: [79, 70, 229] }, // Elegant indigo brand color
-      styles: { fontSize: 9 },
-    });
-
-    doc.save(`inventory_report_${format(new Date(), 'yyyy-MM-dd')}.pdf`);
-    toast.success('Inventory PDF downloaded successfully');
   };
 
   const handleAddProduct = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -529,6 +538,8 @@ export default function Inventory() {
           )}
         </DialogContent>
       </Dialog>
+
+      <PdfExportDialog exportData={pdfExport} onClose={() => setPdfExport(null)} />
     </div>
   );
 }

@@ -1,7 +1,31 @@
 import express from "express";
+import crypto from "crypto";
 import path from "path";
 import fs from "fs";
 import { createServer as createViteServer } from "vite";
+
+interface StoredPdf {
+  buffer: Buffer;
+  filename: string;
+  expiresAt: number;
+}
+
+const pdfStore = new Map<string, StoredPdf>();
+const PDF_TTL_MS = 5 * 60 * 1000;
+
+function cleanupExpiredPdfs() {
+  const now = Date.now();
+  for (const [key, entry] of pdfStore.entries()) {
+    if (entry.expiresAt <= now) {
+      pdfStore.delete(key);
+    }
+  }
+  while (pdfStore.size > 50) {
+    const oldestKey = pdfStore.keys().next().value;
+    if (!oldestKey) break;
+    pdfStore.delete(oldestKey);
+  }
+}
 
 async function startServer() {
   const app = express();
@@ -10,6 +34,56 @@ async function startServer() {
   // API routes can go here
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok" });
+  });
+
+  app.post("/api/pdf", express.json({ limit: "15mb" }), (req, res) => {
+    try {
+      const { filename, base64 } = req.body || {};
+      if (typeof base64 !== "string" || !base64.length) {
+        return res.status(400).json({ error: "Missing PDF data" });
+      }
+      const cleanBase64 = base64.includes(",") ? base64.split(",").pop() || "" : base64;
+      const buffer = Buffer.from(cleanBase64, "base64");
+      if (!buffer.length) {
+        return res.status(400).json({ error: "Invalid PDF payload" });
+      }
+
+      const rawName = typeof filename === "string" && filename.trim() ? filename.trim() : "document.pdf";
+      const safeName = (rawName.endsWith(".pdf") ? rawName : `${rawName}.pdf`).replace(/[^a-zA-Z0-9._-]/g, "_");
+
+      cleanupExpiredPdfs();
+      const id = crypto.randomUUID();
+      pdfStore.set(id, {
+        buffer,
+        filename: safeName,
+        expiresAt: Date.now() + PDF_TTL_MS,
+      });
+
+      return res.json({
+        id,
+        filename: safeName,
+        downloadUrl: `/api/pdf/${id}?download=1`,
+        inlineUrl: `/api/pdf/${id}`,
+      });
+    } catch (err) {
+      console.error("Failed to stage PDF:", err);
+      return res.status(500).json({ error: "Failed to prepare PDF" });
+    }
+  });
+
+  app.get("/api/pdf/:id", (req, res) => {
+    cleanupExpiredPdfs();
+    const entry = pdfStore.get(req.params.id);
+    if (!entry) {
+      return res.status(404).send("PDF expired or not found");
+    }
+
+    const disposition = req.query.download === "1" ? "attachment" : "inline";
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `${disposition}; filename="${entry.filename}"`);
+    res.setHeader("Content-Length", String(entry.buffer.length));
+    res.setHeader("Cache-Control", "no-store");
+    return res.send(entry.buffer);
   });
 
   // Vite middleware for development

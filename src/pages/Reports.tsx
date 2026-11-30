@@ -22,15 +22,19 @@ import { Badge } from '@/src/components/ui/badge';
 import { format } from 'date-fns';
 import { cn } from '@/src/lib/utils';
 import { toast } from 'sonner';
-import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import { useState } from 'react';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 
 import { useTranslation } from '@/src/lib/i18n';
+import { PdfExportDialog } from '@/src/components/PdfExportDialog';
+import { formatEtb, preparePdfExport, safeFormatDate, type PdfExportPayload } from '@/src/lib/pdf';
 
 export default function Reports() {
   const { currentCompany, currentUser } = useAuthStore();
   const { t, formatCurrency } = useTranslation();
   const isSuperAdmin = currentUser?.role === 'SUPER_ADMIN';
+  const [pdfExport, setPdfExport] = useState<PdfExportPayload | null>(null);
   
   const sales = useLiveQuery(() => {
     if (currentCompany) return db.sales.where('companyId').equals(currentCompany.id!).reverse().toArray();
@@ -98,35 +102,41 @@ export default function Reports() {
       toast.error('No sales data to export.');
       return;
     }
-    const doc = new jsPDF();
-    doc.setFontSize(18);
-    doc.text('ULLE POS - Sales Report', 14, 20);
-    
-    doc.setFontSize(10);
-    doc.text(`Generated on: ${format(new Date(), 'yyyy-MM-dd HH:mm')}`, 14, 28);
-    if (currentCompany?.name) {
-      doc.text(`Company: ${currentCompany.name}`, 14, 34);
+    try {
+      const doc = new jsPDF();
+      doc.setFontSize(18);
+      doc.text('ULLE POS - Sales Report', 14, 20);
+
+      doc.setFontSize(10);
+      doc.text(`Generated on: ${format(new Date(), 'yyyy-MM-dd HH:mm')}`, 14, 28);
+      if (currentCompany?.name) {
+        doc.text(`Company: ${currentCompany.name}`, 14, 34);
+      }
+
+      const headers = [['Sale ID', 'Date', 'Payment Method', 'Total Amount (ETB)']];
+      const rows = sales.map((s) => [
+        s.id || '-',
+        safeFormatDate(s.date, 'yyyy-MM-dd HH:mm'),
+        s.paymentMethod || '-',
+        formatEtb(s.total),
+      ]);
+
+      autoTable(doc, {
+        startY: 40,
+        head: headers,
+        body: rows,
+        theme: 'striped',
+        headStyles: { fillColor: [79, 70, 229] },
+        styles: { fontSize: 9 },
+      });
+
+      const exportData = preparePdfExport(doc, `sales_report_${format(new Date(), 'yyyy-MM-dd')}.pdf`);
+      setPdfExport(exportData);
+      toast.success('Sales PDF ready to download');
+    } catch (err) {
+      console.error('Sales PDF generation failed:', err);
+      toast.error('Failed to generate Sales PDF');
     }
-
-    const headers = [['Sale ID', 'Date', 'Payment Method', 'Total Amount (ETB)']];
-    const rows = sales.map(s => [
-      s.id || '',
-      s.date ? format(new Date(s.date), 'yyyy-MM-dd HH:mm') : '',
-      s.paymentMethod || '',
-      s.total.toLocaleString() + ' ETB'
-    ]);
-
-    (doc as any).autoTable({
-      startY: 40,
-      head: headers,
-      body: rows,
-      theme: 'striped',
-      headStyles: { fillColor: [79, 70, 229] },
-      styles: { fontSize: 9 },
-    });
-
-    doc.save(`sales_report_${format(new Date(), 'yyyy-MM-dd')}.pdf`);
-    toast.success('Sales PDF downloaded successfully');
   };
 
   const handleExportExpensesPDF = () => {
@@ -135,73 +145,85 @@ export default function Reports() {
       toast.error('No expense data to export.');
       return;
     }
-    const doc = new jsPDF();
-    doc.setFontSize(18);
-    doc.text('ULLE POS - Expenses Report', 14, 20);
-    
-    doc.setFontSize(10);
-    doc.text(`Generated on: ${format(new Date(), 'yyyy-MM-dd HH:mm')}`, 14, 28);
-    if (currentCompany?.name) {
-      doc.text(`Company: ${currentCompany.name}`, 14, 34);
+    try {
+      const doc = new jsPDF();
+      doc.setFontSize(18);
+      doc.text('ULLE POS - Expenses Report', 14, 20);
+
+      doc.setFontSize(10);
+      doc.text(`Generated on: ${format(new Date(), 'yyyy-MM-dd HH:mm')}`, 14, 28);
+      if (currentCompany?.name) {
+        doc.text(`Company: ${currentCompany.name}`, 14, 34);
+      }
+
+      const headers = [['Expense ID', 'Category', 'Description', 'Amount (ETB)', 'Date']];
+      const rows = expensesList.map((e) => [
+        e.id || '-',
+        e.category || '-',
+        e.description || '-',
+        formatEtb(e.amount),
+        safeFormatDate(e.date, 'yyyy-MM-dd'),
+      ]);
+
+      autoTable(doc, {
+        startY: 40,
+        head: headers,
+        body: rows,
+        theme: 'striped',
+        headStyles: { fillColor: [79, 70, 229] },
+        styles: { fontSize: 9 },
+      });
+
+      const exportData = preparePdfExport(doc, `expenses_report_${format(new Date(), 'yyyy-MM-dd')}.pdf`);
+      setPdfExport(exportData);
+      toast.success('Expenses PDF ready to download');
+    } catch (err) {
+      console.error('Expenses PDF generation failed:', err);
+      toast.error('Failed to generate Expenses PDF');
     }
-
-    const headers = [['Expense ID', 'Category', 'Description', 'Amount (ETB)', 'Date']];
-    const rows = expensesList.map(e => [
-      e.id || '',
-      e.category || '',
-      e.description || '',
-      e.amount.toLocaleString() + ' ETB',
-      e.date ? format(new Date(e.date), 'yyyy-MM-dd') : ''
-    ]);
-
-    (doc as any).autoTable({
-      startY: 40,
-      head: headers,
-      body: rows,
-      theme: 'striped',
-      headStyles: { fillColor: [79, 70, 229] },
-      styles: { fontSize: 9 },
-    });
-
-    doc.save(`expenses_report_${format(new Date(), 'yyyy-MM-dd')}.pdf`);
-    toast.success('Expenses PDF downloaded successfully');
   };
 
   const handleExportSummaryPDF = () => {
-    const doc = new jsPDF();
-    doc.setFontSize(18);
-    doc.text('ULLE POS - Financial Summary Report', 14, 20);
-    
-    doc.setFontSize(10);
-    doc.text(`Generated on: ${format(new Date(), 'yyyy-MM-dd HH:mm')}`, 14, 28);
-    if (currentCompany?.name) {
-      doc.text(`Company: ${currentCompany.name}`, 14, 34);
-    }
+    try {
+      const doc = new jsPDF();
+      doc.setFontSize(18);
+      doc.text('ULLE POS - Financial Summary Report', 14, 20);
 
-    const summaryHeaders = [['Financial Metric', 'Value (ETB)']];
-    const summaryRows = [
-      ['Total Income/Revenue', totalIncome.toLocaleString() + ' ETB'],
-      ['Total Cost of Sales', ((totalIncome - (realProfit || 0))).toLocaleString() + ' ETB'],
-      ['Real Gross Profit', (realProfit || 0).toLocaleString() + ' ETB'],
-      ['Total Expenses', totalExpenses.toLocaleString() + ' ETB'],
-      ['Net Profit', netProfit.toLocaleString() + ' ETB']
-    ];
-
-    (doc as any).autoTable({
-      startY: 40,
-      head: summaryHeaders,
-      body: summaryRows,
-      theme: 'grid',
-      headStyles: { fillColor: [79, 70, 229] },
-      styles: { fontSize: 10, cellPadding: 5 },
-      columnStyles: {
-        0: { fontStyle: 'bold' },
-        1: { halign: 'right' }
+      doc.setFontSize(10);
+      doc.text(`Generated on: ${format(new Date(), 'yyyy-MM-dd HH:mm')}`, 14, 28);
+      if (currentCompany?.name) {
+        doc.text(`Company: ${currentCompany.name}`, 14, 34);
       }
-    });
 
-    doc.save(`financial_summary_${format(new Date(), 'yyyy-MM-dd')}.pdf`);
-    toast.success('Financial Summary PDF downloaded successfully');
+      const summaryHeaders = [['Financial Metric', 'Value (ETB)']];
+      const summaryRows = [
+        ['Total Income/Revenue', formatEtb(totalIncome)],
+        ['Total Cost of Sales', formatEtb(totalIncome - (realProfit || 0))],
+        ['Real Gross Profit', formatEtb(realProfit || 0)],
+        ['Total Expenses', formatEtb(totalExpenses)],
+        ['Net Profit', formatEtb(netProfit)],
+      ];
+
+      autoTable(doc, {
+        startY: 40,
+        head: summaryHeaders,
+        body: summaryRows,
+        theme: 'grid',
+        headStyles: { fillColor: [79, 70, 229] },
+        styles: { fontSize: 10, cellPadding: 5 },
+        columnStyles: {
+          0: { fontStyle: 'bold' },
+          1: { halign: 'right' },
+        },
+      });
+
+      const exportData = preparePdfExport(doc, `financial_summary_${format(new Date(), 'yyyy-MM-dd')}.pdf`);
+      setPdfExport(exportData);
+      toast.success('Financial Summary PDF ready to download');
+    } catch (err) {
+      console.error('Summary PDF generation failed:', err);
+      toast.error('Failed to generate Financial Summary PDF');
+    }
   };
 
   return (
@@ -382,6 +404,8 @@ export default function Reports() {
           </CardContent>
         </Card>
       </div>
+
+      <PdfExportDialog exportData={pdfExport} onClose={() => setPdfExport(null)} />
     </div>
   );
 }

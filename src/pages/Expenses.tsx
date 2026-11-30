@@ -39,23 +39,33 @@ import {
 import { Plus, Search, Receipt, Trash2, ArrowDownCircle, Download } from 'lucide-react';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
-import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { firestore } from '@/src/lib/firebase';
 import { useTranslation } from '@/src/lib/i18n';
+import { PdfExportDialog } from '@/src/components/PdfExportDialog';
+import { formatEtb, preparePdfExport, safeFormatDate, type PdfExportPayload } from '@/src/lib/pdf';
 
 export default function Expenses() {
-  const { currentCompany } = useAuthStore();
+  const { currentCompany, currentUser } = useAuthStore();
   const { t, formatCurrency } = useTranslation();
-  const expenses = useLiveQuery(() => 
-    currentCompany ? db.transactions.where('companyId').equals(currentCompany.id!).and(tx => tx.type === 'EXPENSE').reverse().toArray() : []
-  , [currentCompany]);
+  const isSuperAdmin = currentUser?.role === 'SUPER_ADMIN';
+  const expenses = useLiveQuery(() => {
+    if (currentCompany) {
+      return db.transactions.where('companyId').equals(currentCompany.id!).and(tx => tx.type === 'EXPENSE').reverse().toArray();
+    }
+    if (isSuperAdmin) {
+      return db.transactions.where('type').equals('EXPENSE').reverse().toArray();
+    }
+    return [];
+  }, [currentCompany, isSuperAdmin]);
 
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [pdfExport, setPdfExport] = useState<PdfExportPayload | null>(null);
 
   const filteredExpenses = expenses?.filter(e => 
     e.category.toLowerCase().includes(search.toLowerCase()) || 
@@ -68,38 +78,44 @@ export default function Expenses() {
       return;
     }
 
-    const doc = new jsPDF();
+    try {
+      const doc = new jsPDF();
 
-    // Add Title & Header Info
-    doc.setFontSize(18);
-    doc.text('ULLE POS - Expenses Report', 14, 20);
+      // Add Title & Header Info
+      doc.setFontSize(18);
+      doc.text('ULLE POS - Expenses Report', 14, 20);
 
-    doc.setFontSize(10);
-    doc.text(`Generated on: ${format(new Date(), 'yyyy-MM-dd HH:mm')}`, 14, 28);
-    if (currentCompany?.name) {
-      doc.text(`Company: ${currentCompany.name}`, 14, 34);
+      doc.setFontSize(10);
+      doc.text(`Generated on: ${format(new Date(), 'yyyy-MM-dd HH:mm')}`, 14, 28);
+      if (currentCompany?.name) {
+        doc.text(`Company: ${currentCompany.name}`, 14, 34);
+      }
+
+      const headers = [['Expense ID', 'Category', 'Description', 'Amount (ETB)', 'Date']];
+      const rows = expenses.map((e) => [
+        e.id || '-',
+        e.category || '-',
+        e.description || '-',
+        formatEtb(e.amount),
+        safeFormatDate(e.date, 'yyyy-MM-dd'),
+      ]);
+
+      autoTable(doc, {
+        startY: 40,
+        head: headers,
+        body: rows,
+        theme: 'striped',
+        headStyles: { fillColor: [79, 70, 229] },
+        styles: { fontSize: 9 },
+      });
+
+      const exportData = preparePdfExport(doc, `expenses_report_${format(new Date(), 'yyyy-MM-dd')}.pdf`);
+      setPdfExport(exportData);
+      toast.success('Expenses PDF ready to download');
+    } catch (err) {
+      console.error('Expenses PDF generation failed:', err);
+      toast.error('Failed to generate Expenses PDF');
     }
-
-    const headers = [['Expense ID', 'Category', 'Description', 'Amount (ETB)', 'Date']];
-    const rows = expenses.map(e => [
-      e.id || '',
-      e.category,
-      e.description || '',
-      e.amount.toLocaleString() + ' ETB',
-      e.date ? format(new Date(e.date), 'yyyy-MM-dd') : ''
-    ]);
-
-    (doc as any).autoTable({
-      startY: 40,
-      head: headers,
-      body: rows,
-      theme: 'striped',
-      headStyles: { fillColor: [79, 70, 229] }, // Elegant indigo brand color
-      styles: { fontSize: 9 },
-    });
-
-    doc.save(`expenses_report_${format(new Date(), 'yyyy-MM-dd')}.pdf`);
-    toast.success('Expenses PDF downloaded successfully');
   };
 
   const handleAddExpense = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -342,6 +358,8 @@ export default function Expenses() {
           </Table>
         </CardContent>
       </Card>
+
+      <PdfExportDialog exportData={pdfExport} onClose={() => setPdfExport(null)} />
     </div>
   );
 }

@@ -123,7 +123,13 @@ export default function Settings() {
       const a = document.createElement('a');
       a.href = url;
       a.download = `ulee_pos_full_backup_${new Date().toISOString().split('T')[0]}.json`;
+      a.style.display = 'none';
+      document.body.appendChild(a);
       a.click();
+      setTimeout(() => {
+        if (a.parentNode) a.parentNode.removeChild(a);
+        URL.revokeObjectURL(url);
+      }, 1000);
       
       toast.success('Full database backup generated');
     } catch (err) {
