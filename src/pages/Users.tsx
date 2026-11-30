@@ -1,15 +1,11 @@
 import React, { useState } from 'react';
-import { db } from '@/src/lib/db';
+import { db, type User as DbUser } from '@/src/lib/db';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useAuthStore } from '@/src/store/useAuthStore';
-import { useTranslation } from '@/src/lib/i18n';
-import { doc, deleteDoc } from 'firebase/firestore';
-import { firestore } from '@/src/lib/firebase';
 import {
   Card,
   CardContent,
   CardHeader,
-  CardTitle,
 } from '@/src/components/ui/card';
 import {
   Table,
@@ -21,12 +17,13 @@ import {
 } from '@/src/components/ui/table';
 import { Button } from '@/src/components/ui/button';
 import { Input } from '@/src/components/ui/input';
-import { Search, User, Trash2, ShieldCheck, Building2 } from 'lucide-react';
+import { Search, User, Trash2, ShieldCheck, Building2, Ban, CheckCircle2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/src/components/ui/badge';
+import { syncWrite } from '@/src/lib/syncQueue';
+import { recordAuditLog } from '@/src/lib/audit';
 
 export default function Users() {
-  const { t } = useTranslation();
   const { currentUser } = useAuthStore();
   const users = useLiveQuery(() => db.users.toArray());
   const companies = useLiveQuery(() => db.companies.toArray());
@@ -41,31 +38,65 @@ export default function Users() {
     );
   }
 
-  const filteredUsers = users?.filter(u => 
-    u.fullName.toLowerCase().includes(search.toLowerCase()) || 
-    u.phone.toLowerCase().includes(search.toLowerCase())
+  const filteredUsers = (users || []).filter(
+    (u) =>
+      u.fullName.toLowerCase().includes(search.toLowerCase()) ||
+      u.phone.toLowerCase().includes(search.toLowerCase()) ||
+      (u.email || '').toLowerCase().includes(search.toLowerCase())
   );
 
   const getCompanyName = (companyId?: string) => {
     if (!companyId) return 'System';
-    return companies?.find(c => c.id === companyId)?.name || 'Unknown';
+    return companies?.find((c) => c.id === companyId)?.name || 'Unknown';
   };
 
-  const handleDelete = async (id: string) => {
-    if (id === currentUser.id) {
+  const toggleStatus = async (user: DbUser) => {
+    if (user.id === currentUser.id) {
+      toast.error('Cannot suspend your own active Super Admin account.');
+      return;
+    }
+    const nextStatus: DbUser['status'] = user.status === 'SUSPENDED' ? 'ACTIVE' : 'SUSPENDED';
+    await db.users.update(user.id!, { status: nextStatus, updatedAt: new Date() });
+    await syncWrite({
+      companyId: user.companyId || 'SYSTEM',
+      collection: 'users',
+      docId: user.id!,
+      operation: 'UPDATE',
+      payload: { ...user, status: nextStatus },
+    });
+    await recordAuditLog({
+      companyId: user.companyId || 'SYSTEM',
+      actor: currentUser,
+      action: nextStatus === 'SUSPENDED' ? 'USER_SUSPENDED' : 'USER_ACTIVATED',
+      entityType: 'USER',
+      entityId: user.id!,
+      summary: `Set ${user.fullName} status to ${nextStatus}`,
+    });
+    toast.success(`User status updated to ${nextStatus}`);
+  };
+
+  const handleDelete = async (user: DbUser) => {
+    if (user.id === currentUser.id) {
       toast.error('Cannot delete your own account');
       return;
     }
-    if (confirm('Delete this user?')) {
-      try {
-        await db.users.delete(id);
-        await deleteDoc(doc(firestore, 'users', id));
-        toast.success('User deleted successfully from local database and Cloud Firestore');
-      } catch (error) {
-        console.error('Failed to sync delete user:', error);
-        toast.success('User deleted locally');
-      }
-    }
+    if (!confirm(`Delete user "${user.fullName}"?`)) return;
+    await db.users.delete(user.id!);
+    const syncStatus = await syncWrite({
+      companyId: user.companyId || 'SYSTEM',
+      collection: 'users',
+      docId: user.id!,
+      operation: 'DELETE',
+    });
+    await recordAuditLog({
+      companyId: user.companyId || 'SYSTEM',
+      actor: currentUser,
+      action: 'USER_DELETED',
+      entityType: 'USER',
+      entityId: user.id!,
+      summary: `Deleted user "${user.fullName}"`,
+    });
+    toast.success(syncStatus === 'synced' ? 'User deleted.' : 'Deletion queued for sync.');
   };
 
   return (
@@ -73,22 +104,20 @@ export default function Users() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">System Users</h1>
-          <p className="text-muted-foreground">Manage all accounts across all companies.</p>
+          <p className="text-muted-foreground">Audit and manage all accounts across companies.</p>
         </div>
       </div>
 
       <Card>
         <CardHeader>
-          <div className="flex items-center gap-4">
-            <div className="relative flex-1">
-              <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-              <Input 
-                placeholder="Search users by name or phone..." 
-                className="pl-10" 
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
+          <div className="relative">
+            <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+            <Input
+              placeholder="Search users by name, phone, or email..."
+              className="pl-10"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
           </div>
         </CardHeader>
         <CardContent>
@@ -98,12 +127,13 @@ export default function Users() {
                 <TableHead>User</TableHead>
                 <TableHead>Company</TableHead>
                 <TableHead>Role</TableHead>
-                <TableHead>Phone</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Phone / Email</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredUsers && filteredUsers.length > 0 ? (
+              {filteredUsers.length > 0 ? (
                 filteredUsers.map((user) => (
                   <TableRow key={user.id}>
                     <TableCell className="font-medium">
@@ -115,9 +145,9 @@ export default function Users() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <div className="flex items-center gap-2">
-                        <Building2 className="h-3 w-3 text-muted-foreground" />
-                        <span className="text-sm">{getCompanyName(user.companyId)}</span>
+                      <div className="flex items-center gap-2 text-xs">
+                        <Building2 className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>{getCompanyName(user.companyId)}</span>
                       </div>
                     </TableCell>
                     <TableCell>
@@ -125,13 +155,33 @@ export default function Users() {
                         {user.role}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-sm">{user.phone}</TableCell>
+                    <TableCell>
+                      <Badge variant={user.status === 'SUSPENDED' ? 'destructive' : 'outline'}>
+                        {user.status || 'ACTIVE'}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      <div>{user.phone}</div>
+                      <div className="text-muted-foreground">{user.email}</div>
+                    </TableCell>
                     <TableCell className="text-right">
-                      <Button 
-                        variant="ghost" 
-                        size="icon" 
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        title={user.status === 'SUSPENDED' ? 'Activate User' : 'Suspend User'}
+                        onClick={() => toggleStatus(user)}
+                      >
+                        {user.status === 'SUSPENDED' ? (
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                        ) : (
+                          <Ban className="h-4 w-4 text-amber-600" />
+                        )}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
                         className="text-destructive hover:text-destructive"
-                        onClick={() => handleDelete(user.id!)}
+                        onClick={() => handleDelete(user)}
                       >
                         <Trash2 className="h-4 w-4" />
                       </Button>
@@ -140,7 +190,7 @@ export default function Users() {
                 ))
               ) : (
                 <TableRow>
-                  <TableCell colSpan={5} className="h-24 text-center text-muted-foreground">
+                  <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
                     No users found.
                   </TableCell>
                 </TableRow>

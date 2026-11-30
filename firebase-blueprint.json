@@ -1,52 +1,290 @@
 {
   "entities": {
-    "User": {
-      "title": "User",
-      "description": "System user (Admin, Employee, etc)",
+    "Admin": {
+      "title": "Admin",
+      "description": "Trusted Super Admin registry document keyed by Firebase Auth UID",
       "type": "object",
       "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "grantedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "User": {
+      "title": "User",
+      "description": "System user (Admin, Manager, Cashier, Employee) - no raw passwords",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
         "fullName": { "type": "string" },
+        "email": { "type": "string" },
+        "recoveryEmail": { "type": "string" },
         "phone": { "type": "string" },
         "role": { "type": "string", "enum": ["SUPER_ADMIN", "COMPANY_ADMIN", "MANAGER", "CASHIER", "EMPLOYEE"] },
-        "companyId": { "type": "string" },
         "permissions": { "type": "array", "items": { "type": "string" } },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "address": { "type": "string" },
+        "salary": { "type": "number" },
+        "departmentId": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "mustChangePassword": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "version": { "type": "number" }
       },
       "required": ["fullName", "phone", "role", "createdAt"]
     },
     "Company": {
       "title": "Company",
-      "description": "Business entity",
+      "description": "Business tenant profile and configuration",
       "type": "object",
       "properties": {
+        "id": { "type": "string" },
         "name": { "type": "string" },
         "phone": { "type": "string" },
         "email": { "type": "string" },
         "address": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "taxId": { "type": "string" },
+        "currency": { "type": "string" },
+        "taxRate": { "type": "number" },
+        "defaultDiscountRate": { "type": "number" },
+        "allowedModules": { "type": "array", "items": { "type": "string" } },
+        "ownerUid": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "version": { "type": "number" }
       },
       "required": ["name", "createdAt"]
     },
-    "Product": {
-      "title": "Product",
-      "description": "Inventory item",
+    "Department": {
+      "title": "Department",
+      "description": "Company organizational department",
       "type": "object",
       "properties": {
+        "id": { "type": "string" },
         "companyId": { "type": "string" },
         "name": { "type": "string" },
+        "description": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "name"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Inventory product category",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "name"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Vendor or supplier profile",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "balance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "name"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Inventory product with stock quantity and pricing",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "name": { "type": "string" },
+        "sku": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "description": { "type": "string" },
         "quantity": { "type": "number" },
+        "lowStockThreshold": { "type": "number" },
         "costPrice": { "type": "number" },
         "sellingPrice": { "type": "number" },
         "unit": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "version": { "type": "number" }
       },
       "required": ["companyId", "name", "quantity", "costPrice", "sellingPrice", "createdAt"]
     },
-    "Loan": {
-      "title": "Loan",
-      "description": "Credit or debt record",
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Immutable inventory stock adjustment and movement ledger",
       "type": "object",
       "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "type": { "type": "string", "enum": ["SALE", "PURCHASE", "ADJUSTMENT", "REVERSAL", "INITIAL"] },
+        "quantityDelta": { "type": "number" },
+        "previousQty": { "type": "number" },
+        "newQty": { "type": "number" },
+        "referenceId": { "type": "string" },
+        "referenceType": { "type": "string" },
+        "actorId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "reason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "productId", "type", "quantityDelta", "previousQty", "newQty", "actorId", "createdAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "POS sale transaction header",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "userId": { "type": "string" },
+        "cashierName": { "type": "string" },
+        "receiptNumber": { "type": "string" },
+        "date": { "type": "string", "format": "date-time" },
+        "subtotal": { "type": "number" },
+        "tax": { "type": "number" },
+        "taxRate": { "type": "number" },
+        "discount": { "type": "number" },
+        "total": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "BANK", "MOBILE"] },
+        "paymentStatus": { "type": "string", "enum": ["PAID", "VOIDED", "REFUNDED", "PENDING_SYNC"] },
+        "customerName": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "voidReason": { "type": "string" },
+        "voidedBy": { "type": "string" },
+        "voidedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "version": { "type": "number" }
+      },
+      "required": ["companyId", "userId", "total", "date"]
+    },
+    "SaleItem": {
+      "title": "SaleItem",
+      "description": "POS sale line item with company ownership",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "saleId": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "quantity": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "costPrice": { "type": "number" },
+        "totalPrice": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "saleId", "productId", "quantity", "unitPrice", "totalPrice"]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "Supplier purchase order and receiving invoice",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "date": { "type": "string", "format": "date-time" },
+        "subtotal": { "type": "number" },
+        "tax": { "type": "number" },
+        "total": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["UNPAID", "PARTIAL", "PAID"] },
+        "status": { "type": "string", "enum": ["DRAFT", "ORDERED", "RECEIVED", "CANCELLED"] },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "BANK", "MOBILE"] },
+        "notes": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "supplierId", "date", "total"]
+    },
+    "PurchaseItem": {
+      "title": "PurchaseItem",
+      "description": "Purchase order line item with company ownership",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "purchaseId": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "quantity": { "type": "number" },
+        "costPrice": { "type": "number" },
+        "totalPrice": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "purchaseId", "productId", "quantity", "costPrice"]
+    },
+    "SupplierPayment": {
+      "title": "SupplierPayment",
+      "description": "Payment made against supplier purchase balance",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "purchaseId": { "type": "string" },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "BANK", "MOBILE"] },
+        "date": { "type": "string", "format": "date-time" },
+        "notes": { "type": "string" },
+        "recordedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "supplierId", "amount", "date", "createdAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Income and expense transaction record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "type": { "type": "string", "enum": ["INCOME", "EXPENSE"] },
+        "category": { "type": "string" },
+        "amount": { "type": "number" },
+        "description": { "type": "string" },
+        "date": { "type": "string", "format": "date-time" },
+        "approvalStatus": { "type": "string", "enum": ["APPROVED", "PENDING", "REJECTED"] },
+        "approvedBy": { "type": "string" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "BANK", "MOBILE"] },
+        "referenceId": { "type": "string" },
+        "referenceType": { "type": "string", "enum": ["SALE", "PURCHASE", "PAYROLL", "LOAN", "REVERSAL", "OTHER"] },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "type", "category", "amount", "date"]
+    },
+    "Loan": {
+      "title": "Loan",
+      "description": "Credit given or debt taken record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
         "companyId": { "type": "string" },
         "borrowerName": { "type": "string" },
         "phone": { "type": "string" },
@@ -55,28 +293,193 @@
         "type": { "type": "string", "enum": ["GIVEN", "TAKEN"] },
         "status": { "type": "string", "enum": ["PENDING", "PARTIAL", "PAID"] },
         "dueDate": { "type": "string", "format": "date-time" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "description": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["companyId", "borrowerName", "amount", "type", "status", "createdAt"]
     },
-    "Sale": {
-      "title": "Sale",
-      "description": "POS Sale record",
+    "LoanRepayment": {
+      "title": "LoanRepayment",
+      "description": "Repayment installment linked to a loan",
       "type": "object",
       "properties": {
+        "id": { "type": "string" },
         "companyId": { "type": "string" },
-        "userId": { "type": "string" },
-        "total": { "type": "number" },
-        "date": { "type": "string", "format": "date-time" }
+        "loanId": { "type": "string" },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "BANK", "MOBILE"] },
+        "date": { "type": "string", "format": "date-time" },
+        "notes": { "type": "string" },
+        "recordedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["companyId", "userId", "total", "date"]
+      "required": ["companyId", "loanId", "amount", "date", "createdAt"]
+    },
+    "Attendance": {
+      "title": "Attendance",
+      "description": "Employee daily check-in/check-out attendance log",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "date": { "type": "string", "format": "date-time" },
+        "checkIn": { "type": "string", "format": "date-time" },
+        "checkOut": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["PRESENT", "ABSENT", "LATE", "LEAVE"] },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "employeeId", "date", "checkIn", "status"]
+    },
+    "Account": {
+      "title": "Account",
+      "description": "Chart of Accounts ledger account",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "type": { "type": "string", "enum": ["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"] },
+        "normalBalance": { "type": "string", "enum": ["DEBIT", "CREDIT"] },
+        "balance": { "type": "number" },
+        "isSystem": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "code", "name", "type", "normalBalance", "balance", "createdAt"]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "Double-entry accounting journal entry (balanced debits == credits)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "entryNumber": { "type": "string" },
+        "date": { "type": "string", "format": "date-time" },
+        "description": { "type": "string" },
+        "referenceId": { "type": "string" },
+        "referenceType": { "type": "string" },
+        "lines": { "type": "array" },
+        "totalDebit": { "type": "number" },
+        "totalCredit": { "type": "number" },
+        "status": { "type": "string", "enum": ["POSTED", "REVERSED"] },
+        "reversesEntryId": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "entryNumber", "date", "description", "lines", "totalDebit", "totalCredit", "status", "createdBy", "createdAt"]
+    },
+    "PayrollRun": {
+      "title": "PayrollRun",
+      "description": "Company payroll processing cycle",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "periodLabel": { "type": "string" },
+        "periodStart": { "type": "string", "format": "date-time" },
+        "periodEnd": { "type": "string", "format": "date-time" },
+        "totalGross": { "type": "number" },
+        "totalDeductions": { "type": "number" },
+        "totalNet": { "type": "number" },
+        "status": { "type": "string", "enum": ["DRAFT", "APPROVED", "PAID"] },
+        "employeeCount": { "type": "number" },
+        "paidAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "periodLabel", "totalGross", "totalDeductions", "totalNet", "status", "employeeCount", "createdBy", "createdAt"]
+    },
+    "Payslip": {
+      "title": "Payslip",
+      "description": "Individual employee salary statement within a payroll run",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "payrollRunId": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "employeeName": { "type": "string" },
+        "baseSalary": { "type": "number" },
+        "allowances": { "type": "number" },
+        "deductions": { "type": "number" },
+        "incomeTax": { "type": "number" },
+        "pension": { "type": "number" },
+        "netPay": { "type": "number" },
+        "daysWorked": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING", "PAID"] },
+        "paidAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "payrollRunId", "employeeId", "employeeName", "baseSalary", "netPay", "status", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security and business audit log entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "actorId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "action": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "summary": { "type": "string" },
+        "metadata": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "actorId", "actorName", "actorRole", "action", "entityType", "entityId", "summary", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "System and business alert notification",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "type": { "type": "string", "enum": ["LOW_STOCK", "OVERDUE_LOAN", "SYNC_FAILED", "EXPENSE_PENDING", "PAYROLL_DUE", "SYSTEM"] },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "type", "severity", "title", "message", "read", "createdAt"]
     }
   },
   "firestore": {
-    "users": { "schema": "User", "description": "Global users" },
-    "companies": { "schema": "Company", "description": "Registered companies" },
-    "products": { "schema": "Product", "description": "Company products" },
-    "loans": { "schema": "Loan", "description": "Company loans" },
-    "sales": { "schema": "Sale", "description": "Company sales" }
+    "/admins/{adminId}": { "schema": "Admin", "description": "Super Admin allowlist" },
+    "/users/{userId}": { "schema": "User", "description": "System users scoped by companyId" },
+    "/companies/{companyId}": { "schema": "Company", "description": "Registered business tenants" },
+    "/departments/{deptId}": { "schema": "Department", "description": "Company departments" },
+    "/categories/{categoryId}": { "schema": "Category", "description": "Product categories" },
+    "/suppliers/{supplierId}": { "schema": "Supplier", "description": "Company suppliers" },
+    "/products/{productId}": { "schema": "Product", "description": "Company inventory items" },
+    "/stockMovements/{movementId}": { "schema": "StockMovement", "description": "Immutable stock movement history" },
+    "/sales/{saleId}": { "schema": "Sale", "description": "Company POS sales" },
+    "/saleItems/{itemId}": { "schema": "SaleItem", "description": "POS sale items with companyId" },
+    "/purchases/{purchaseId}": { "schema": "Purchase", "description": "Supplier purchases and POs" },
+    "/purchaseItems/{itemId}": { "schema": "PurchaseItem", "description": "Purchase line items with companyId" },
+    "/supplierPayments/{paymentId}": { "schema": "SupplierPayment", "description": "Supplier payment ledger" },
+    "/transactions/{txId}": { "schema": "Transaction", "description": "Income and expense records" },
+    "/loans/{loanId}": { "schema": "Loan", "description": "Company loans and credits" },
+    "/loanRepayments/{repaymentId}": { "schema": "LoanRepayment", "description": "Loan repayment installments" },
+    "/attendance/{attendanceId}": { "schema": "Attendance", "description": "Employee attendance logs" },
+    "/accounts/{accountId}": { "schema": "Account", "description": "Chart of Accounts" },
+    "/journalEntries/{entryId}": { "schema": "JournalEntry", "description": "Double-entry general ledger journal entries" },
+    "/payrollRuns/{runId}": { "schema": "PayrollRun", "description": "Payroll runs" },
+    "/payslips/{payslipId}": { "schema": "Payslip", "description": "Employee payslips" },
+    "/auditLogs/{logId}": { "schema": "AuditLog", "description": "Append-only audit trail" },
+    "/notifications/{notifId}": { "schema": "Notification", "description": "Company alerts and notifications" }
   }
 }

@@ -1,5 +1,3 @@
-import { Language } from '../store/useLanguageStore';
-
 export const translations = {
   en: {
     dashboard: "Dashboard",
@@ -19,6 +17,13 @@ export const translations = {
     companies: "Companies",
     reports: "Reports",
     expenses: "Expenses",
+    loans: "Loans",
+    purchases: "Purchases",
+    accounting: "Accounting",
+    payroll: "Payroll",
+    audit_logs: "Audit Logs",
+    notifications: "Notifications",
+    sync_status: "Sync Status",
     settings: "Settings",
     users: "Users",
     logout: "Logout",
@@ -77,8 +82,15 @@ export const translations = {
     companies: "Dhaabbilee",
     reports: "Gabaasaalee",
     expenses: "Baasii",
+    loans: "Liqii",
+    purchases: "Bittaa",
+    accounting: "Herrega",
+    payroll: "Mindaa",
+    audit_logs: "Galmee To'annoo",
+    notifications: "Beeksisa",
+    sync_status: "Haala Walsimsiisuu",
     settings: "Sajiriilee",
-    users: "Hojjattoota",
+    users: "Fayyadamtoota",
     logout: "Ba'i",
     profile: "Eenyummaa",
     search: "Barbaadi...",
@@ -135,6 +147,13 @@ export const translations = {
     companies: "ኩባንያዎች",
     reports: "ሪፖርቶች",
     expenses: "ወጪዎች",
+    loans: "ብድሮች",
+    purchases: "ግዢዎች",
+    accounting: "የሂሳብ አያያዝ",
+    payroll: "ደመወዝ",
+    audit_logs: "የኦዲት መዝገብ",
+    notifications: "ማሳወቂያዎች",
+    sync_status: "የማመሳሰል ሁኔታ",
     settings: "ቅንብሮች",
     users: "ተጠቃሚዎች",
     logout: "ውጣ",
@@ -174,7 +193,7 @@ export const translations = {
     total_expenses: "ጠቅላላ ወጪዎች",
     date: "ቀን",
     method: "ዘዴ",
-  }
+  },
 };
 
 export type TranslationKey = keyof typeof translations.en;

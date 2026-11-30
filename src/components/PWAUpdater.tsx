@@ -1,7 +1,6 @@
 import { useEffect } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { toast } from 'sonner';
-import { Button } from '@/src/components/ui/button';
 
 export function PWAUpdater() {
   const sw = useRegisterSW({
@@ -21,7 +20,7 @@ export function PWAUpdater() {
     ? offlineReadyArray 
     : [false, () => {}];
     
-  const [needUpdate, setNeedUpdate] = Array.isArray(needUpdateArray) 
+  const [needUpdate] = Array.isArray(needUpdateArray) 
     ? needUpdateArray 
     : [false, () => {}];
 

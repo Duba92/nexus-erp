@@ -7,3 +7,15 @@ coverage/
 *.log
 .env*
 !.env.example
+*.keystore
+*.jks
+*.p12
+*.pem
+keystore-base64.txt
+android/key.properties
+android/app/google-services.json
+service-account*.json
+firebase-debug*.log
+firestore-debug*.log
+DRAFT_firestore.rules
+

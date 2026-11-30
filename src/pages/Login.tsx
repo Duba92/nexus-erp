@@ -1,443 +1,334 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { db } from '@/src/lib/db';
-import { auth, formatPhoneToEmail, normalizePhone } from '@/src/lib/firebase';
-import { signInWithEmailAndPassword, createUserWithEmailAndPassword, signInAnonymously } from 'firebase/auth';
-import { doc, getDoc, collection, query, where, getDocs, serverTimestamp, setDoc, deleteDoc } from 'firebase/firestore';
-import { firestore } from '@/src/lib/firebase';
+import { db, type Company, type User } from '@/src/lib/db';
+import {
+  auth,
+  firestore,
+  resolveLoginIdentifier,
+  sendUserPasswordReset,
+  sanitizeFirestorePayload,
+} from '@/src/lib/firebase';
+import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import {
+  doc,
+  getDoc,
+  collection,
+  query,
+  where,
+  getDocs,
+  serverTimestamp,
+  setDoc,
+  deleteDoc,
+} from 'firebase/firestore';
 import { useAuthStore } from '@/src/store/useAuthStore';
-import { cn } from '@/src/lib/utils';
+import { ensureDefaultAccounts } from '@/src/lib/accounting';
+import { recordAuditLog } from '@/src/lib/audit';
 import { Button } from '@/src/components/ui/button';
 import { Input } from '@/src/components/ui/input';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/src/components/ui/card';
 import { Label } from '@/src/components/ui/label';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/src/components/ui/dialog';
 import { toast } from 'sonner';
-import { Building2, Lock, Phone } from 'lucide-react';
+import { Building2, Lock, Phone, KeyRound, WifiOff } from 'lucide-react';
 import { motion } from 'motion/react';
 
+function normalizeCloudDates(raw: Record<string, any>): Record<string, any> {
+  const out = { ...raw };
+  delete out.passwordHash;
+  delete out.password;
+  delete out.secret;
+  for (const key of ['createdAt', 'updatedAt', 'lastLoginAt']) {
+    const val = out[key];
+    if (val && typeof val.toDate === 'function') {
+      out[key] = val.toDate();
+    } else if (val && typeof val.seconds === 'number') {
+      out[key] = new Date(val.seconds * 1000);
+    }
+  }
+  if (!out.createdAt) out.createdAt = new Date();
+  return out;
+}
+
 export default function Login() {
-  const [phone, setPhone] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isResetOpen, setIsResetOpen] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [isSendingReset, setIsSendingReset] = useState(false);
+
   const setAuth = useAuthStore((state) => state.setAuth);
   const navigate = useNavigate();
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!identifier.trim() || !password) {
+      toast.error('Please enter your phone number (or email) and password.');
+      return;
+    }
+
+    if (!navigator.onLine) {
+      toast.error('An active internet connection is required to sign in and verify your Firebase session.');
+      return;
+    }
+
     setIsLoading(true);
-
     try {
-      const normalizedPhone = normalizePhone(phone);
-      // 1. Firebase Auth Sign In / Fallbacks
-      const firebaseEmail = formatPhoneToEmail(normalizedPhone);
-      let firebaseUser = null;
-      
-      if (navigator.onLine) {
-        try {
-          const userCredential = await signInWithEmailAndPassword(auth, firebaseEmail, password);
-          firebaseUser = userCredential.user;
-        } catch (fError: any) {
-          console.warn('Firebase login failed, checking for self-healing, super admin, or offline bypass', fError);
-          
-          if (fError.code === 'auth/operation-not-allowed' || fError.message?.includes('operation-not-allowed')) {
-            console.warn('Google Firebase Auth Email/Password provider is disabled. Fallback to direct Firestore lookup.');
-          }
-          
-          if (fError.code === 'auth/user-not-found' || fError.code === 'auth/invalid-credential') {
-            // Self-healing: Look up matching user in Firestore by phone
-            try {
-              const uQuery = query(collection(firestore, 'users'), where('phone', '==', normalizedPhone));
-              const uSnapshot = await getDocs(uQuery);
-              if (!uSnapshot.empty) {
-                const uDoc = uSnapshot.docs[0];
-                const uData = uDoc.data();
-                
-                // If password matches the persistent hash, repair their credentials on-the-fly
-                if (uData.passwordHash === password) {
-                  console.log('Self-healing auth: matched credentials in Firestore, registering Auth user globally...');
-                  try {
-                    const userCredential = await createUserWithEmailAndPassword(auth, firebaseEmail, password);
-                    firebaseUser = userCredential.user;
-                    
-                    // Reparent or merge database record so standard doc ID matches their new firebase UID
-                    if (uDoc.id !== firebaseUser.uid) {
-                      await setDoc(doc(firestore, 'users', firebaseUser.uid), {
-                        ...uData,
-                        id: firebaseUser.uid,
-                        firebaseUid: firebaseUser.uid,
-                        updatedAt: serverTimestamp()
-                      });
-                      try {
-                        await deleteDoc(doc(firestore, 'users', uDoc.id));
-                        console.log('Self-healing: Cleared stale duplicate user doc:', uDoc.id);
-                      } catch (delErr) {
-                        console.warn('Self-healing warning: could not delete stale duplicate doc:', delErr);
-                      }
-                    } else {
-                      await setDoc(doc(firestore, 'users', firebaseUser.uid), {
-                        ...uData,
-                        firebaseUid: firebaseUser.uid,
-                        updatedAt: serverTimestamp()
-                      }, { merge: true });
-                    }
-                  } catch (repairError) {
-                    console.error('Failed to self-heal user credentials on Firebase Auth:', repairError);
-                  }
-                }
-              }
-            } catch (dbError) {
-              console.error('Self-healing query error:', dbError);
-            }
-          }
-          
-          // Special fallback: dynamically create Super Admin online if missing
-          if (normalizedPhone === '251992932031' && password === '341256' && (!firebaseUser)) {
-            try {
-              const userCredential = await createUserWithEmailAndPassword(auth, firebaseEmail, password);
-              firebaseUser = userCredential.user;
-              console.log('Super Admin online account auto-created during login bootstrap');
-            } catch (regError: any) {
-              if (regError?.code === 'auth/operation-not-allowed' || regError?.message?.includes('operation-not-allowed')) {
-                console.warn('Google Firebase Auth Email/Password provider is disabled. Fallback to direct Firestore authentication.', regError);
-              } else {
-                console.warn('Dynamic Super Admin creation warning:', regError);
-              }
-            }
-          }
+      const { email, normalizedPhone } = resolveLoginIdentifier(identifier);
+      const userCredential = await signInWithEmailAndPassword(auth, email, password);
+      const fbUser = userCredential.user;
+
+      setIsSyncing(true);
+
+      // Verified bootstrap Super Admin check
+      if (fbUser.email === 'dubadida90@gmail.com') {
+        if (!fbUser.emailVerified) {
+          await signOut(auth);
+          toast.error('Please verify your administrator email address before signing in.');
+          return;
         }
+        await setDoc(
+          doc(firestore, 'admins', fbUser.uid),
+          {
+            uid: fbUser.uid,
+            email: fbUser.email,
+            grantedBy: 'verified-bootstrap',
+            createdAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
       }
 
-      let onlineUserDoc: any = null;
-      let onlineUserId: string | null = null;
+      // Fetch user document by Firebase UID
+      const userSnap = await getDoc(doc(firestore, 'users', fbUser.uid));
+      let userData: User | null = null;
 
-      if (navigator.onLine && !firebaseUser) {
-        try {
-          const uQuery = query(collection(firestore, 'users'), where('phone', '==', normalizedPhone));
-          const uSnapshot = await getDocs(uQuery);
-          if (!uSnapshot.empty) {
-            const uDoc = uSnapshot.docs[0];
-            const uData = uDoc.data();
-            if (uData.passwordHash === password) {
-              console.log('Online user credential matched directly from Firestore; enabling login and sync fallback.');
-              onlineUserDoc = uData;
-              onlineUserId = uDoc.id;
-
-              // Authenticate the user anonymously to satisfy Firebase Security Rules
-              try {
-                const anonCredential = await signInAnonymously(auth);
-                firebaseUser = anonCredential.user;
-                console.log('Anonymous sign-in succeeded as context provider for Security Rules, UID:', firebaseUser.uid);
-              } catch (anonErr) {
-                console.warn('Could not provision anonymous Firebase Auth credentials:', anonErr);
-              }
-            }
-          }
-        } catch (fsErr) {
-          console.warn('Firestore fallback lookup query failed:', fsErr);
-        }
-      }
-
-      // 2. Fetch/Update Local DB from Firestore if online and authenticated
-      let user = await db.users.where('phone').equals(normalizedPhone).first();
-      
-      if (firebaseUser || onlineUserDoc) {
-        setIsSyncing(true);
-        try {
-          const activeUid = firebaseUser ? firebaseUser.uid : onlineUserId!;
-          const userData = onlineUserDoc || (activeUid ? (await getDoc(doc(firestore, 'users', activeUid))).data() : null);
-          
-          if (userData) {
-            const syncedUserData = {
-              ...userData,
-              id: activeUid,
-              passwordHash: password, // Keep local credentials fresh
-              createdAt: userData.createdAt?.toDate?.() || (userData.createdAt ? new Date(userData.createdAt.seconds * 1000) : new Date()),
-              updatedAt: userData.updatedAt?.toDate?.() || (userData.updatedAt ? new Date(userData.updatedAt.seconds * 1000) : undefined),
-            } as any;
-
-            if (user) {
-              await db.users.update(user.id!, syncedUserData);
-              user = { ...user, ...syncedUserData };
-            } else {
-              const newUser = { id: activeUid, ...syncedUserData };
-              await db.users.add(newUser);
-              user = newUser;
-            }
-
-            // Sync password update to Cloud Firestore as well so they can use it on any device
-            if (userData.passwordHash !== password) {
-              try {
-                await setDoc(doc(firestore, 'users', activeUid), {
-                  passwordHash: password,
-                  updatedAt: serverTimestamp(),
-                }, { merge: true });
-              } catch (fsErr) {
-                console.warn('Could not update passwordHash on Cloud Firestore:', fsErr);
-              }
-            }
-          } else {
-            // Handle case where Auth exists but Firestore record is missing (Bootstrap/Repair)
-            if (normalizedPhone === '251992932031' && activeUid) {
-              console.log('Bootstrapping Super Admin profile locally and in Firestore');
-              const superAdminData = {
-                id: activeUid,
-                companyId: undefined,
-                fullName: 'Super Admin',
-                phone: normalizedPhone,
-                email: firebaseEmail,
-                passwordHash: password, // Store provided password as hash for local offline fallback
-                role: 'SUPER_ADMIN' as const,
-                permissions: ['all'],
-                createdAt: new Date(),
-              };
-              if (user) {
-                await db.users.update(user.id!, superAdminData as any);
-              } else {
-                await db.users.add(superAdminData as any);
-              }
-              user = superAdminData as any;
-              
-              // Also sync to Firestore for future logins
-              await setDoc(doc(firestore, 'users', activeUid), {
-                ...superAdminData,
-                firebaseUid: activeUid,
-                createdAt: serverTimestamp(),
-              });
-            } else {
-              // Self-healing check for standard company admins or employees
-              try {
-                const uQuery = query(collection(firestore, 'users'), where('phone', '==', normalizedPhone));
-                const uSnapshot = await getDocs(uQuery);
-                if (!uSnapshot.empty) {
-                  const uDoc = uSnapshot.docs[0];
-                  const uData = uDoc.data();
-                  
-                  if (uData.passwordHash === password) {
-                    console.log('Self-healing standard user document: reparenting to correct firebaseUid...');
-                    const healedUserData = {
-                      ...uData,
-                      id: activeUid,
-                      firebaseUid: activeUid,
-                      updatedAt: serverTimestamp(),
-                    };
-                    
-                    await setDoc(doc(firestore, 'users', activeUid), healedUserData);
-                    
-                    try {
-                      await deleteDoc(doc(firestore, 'users', uDoc.id));
-                      console.log('Self-healing cleaned up mismatched doc ID:', uDoc.id);
-                    } catch (delErr) {
-                      console.warn('Could not delete old mismatched doc:', delErr);
-                    }
-                    
-                    const syncedUserData: any = {
-                      ...healedUserData,
-                      passwordHash: password,
-                      createdAt: uData.createdAt?.toDate?.() || new Date(),
-                      updatedAt: new Date(),
-                    };
-                    
-                    if (user) {
-                      await db.users.update(user.id!, syncedUserData);
-                      user = { ...user, ...syncedUserData } as any;
-                    } else {
-                      const newUser = { id: activeUid, ...syncedUserData } as any;
-                      await db.users.add(newUser);
-                      user = newUser;
-                    }
-                  }
-                }
-              } catch (repairErr) {
-                console.warn('Failed to run standard self-healing during login (warning, using fallback):', repairErr);
-              }
-            }
-          }
-
-          // SYNC DATA BASED ON USER ROLE TYPE
-          if (user && user.role === 'SUPER_ADMIN') {
-            // Super Admin needs to sync all companies and all users
-            console.log('Super Admin syncing all company profiles and all user accounts across devices...');
-            
-            const companiesSnapshot = await getDocs(collection(firestore, 'companies'));
-            for (const cDoc of companiesSnapshot.docs) {
-              const cData = cDoc.data();
-              await db.companies.put({
-                id: cDoc.id,
-                name: cData.name,
-                email: cData.email,
-                phone: cData.phone,
-                address: cData.address,
-                taxId: cData.taxId,
-                allowedModules: cData.allowedModules,
-                createdAt: cData.createdAt?.toDate?.() || new Date(),
-              });
-            }
-
-            const usersSnapshot = await getDocs(collection(firestore, 'users'));
-            for (const uDoc of usersSnapshot.docs) {
-              const uData = uDoc.data();
-              await db.users.put({
-                id: uDoc.id,
-                companyId: uData.companyId,
-                fullName: uData.fullName,
-                phone: uData.phone,
-                email: uData.email,
-                passwordHash: uData.passwordHash,
-                role: uData.role,
-                permissions: uData.permissions,
-                departmentId: uData.departmentId,
-                salary: uData.salary,
-                createdAt: uData.createdAt?.toDate?.() || new Date(),
-              });
-            }
-          } else if (user && user.companyId) {
-            // Standard user / admin: Sync all company users
-            const usersQ = query(collection(firestore, 'users'), where('companyId', '==', user.companyId));
-            const usersSnapshot = await getDocs(usersQ);
-            for (const uDoc of usersSnapshot.docs) {
-              const uData = uDoc.data();
-              await db.users.put({
-                id: uDoc.id,
-                companyId: uData.companyId,
-                fullName: uData.fullName,
-                phone: uData.phone,
-                email: uData.email,
-                passwordHash: uData.passwordHash,
-                role: uData.role,
-                permissions: uData.permissions,
-                departmentId: uData.departmentId,
-                salary: uData.salary,
-                createdAt: uData.createdAt?.toDate?.() || new Date(),
-              });
-            }
-
-            // Sync company data
-            const companyDoc = await getDoc(doc(firestore, 'companies', user.companyId));
-            if (companyDoc.exists()) {
-              const companyData = companyDoc.data();
-              const company = {
-                id: user.companyId,
-                name: companyData.name,
-                email: companyData.email,
-                phone: companyData.phone,
-                address: companyData.address,
-                taxId: companyData.taxId,
-                allowedModules: companyData.allowedModules,
-                createdAt: companyData.createdAt?.toDate?.() || new Date(),
-              };
-              await db.companies.put(company);
-            }
-
-            // Sync modular collections
-            const syncCollections = [
-              'departments', 
-              'products', 
-              'categories', 
-              'suppliers',
-              'loans',
-              'sales',
-              'saleItems',
-              'purchases',
-              'purchaseItems',
-              'transactions',
-              'attendance'
-            ];
-            for (const collName of syncCollections) {
-              const q = query(collection(firestore, collName), where('companyId', '==', user.companyId));
-              const snapshot = await getDocs(q);
-              for (const d of snapshot.docs) {
-                const data = d.data();
-                await (db as any)[collName].put({
-                  id: d.id,
-                  ...data,
-                  createdAt: data.createdAt?.toDate?.() || new Date(),
-                  date: data.date?.toDate?.() || (data.date ? new Date(data.date) : undefined),
-                  dueDate: data.dueDate?.toDate?.() || undefined,
-                  checkIn: data.checkIn?.toDate?.() || undefined,
-                  checkOut: data.checkOut?.toDate?.() || undefined,
-                });
-              }
-            }
-          }
-          } catch (syncError) {
-            console.error('Firestore sync failed during login', syncError);
-          }
-        }
-
-      // 3. Final validation (works offline using local hash; online logins bypass hash match because Firebase Auth succeeded)
-      if (user && (firebaseUser || onlineUserDoc || user.passwordHash === password)) {
-        let company = null;
-        if (user.companyId) {
-          company = (await db.companies.get(user.companyId)) || null;
-        }
-        
-        if (firebaseUser || onlineUserDoc) {
-          // Add a small delay for visual feedback if syncing happened
-          await new Promise(r => setTimeout(r, 800));
-        }
-
-        setAuth(user, company);
-        toast.success(`Welcome back, ${user.fullName}`);
-        navigate('/');
+      if (userSnap.exists()) {
+        userData = normalizeCloudDates({ id: userSnap.id, ...userSnap.data() }) as User;
       } else {
-        toast.error('Invalid phone number or password');
+        // Legacy account migration: find doc matching verified Firebase Auth email
+        const legacyQ = query(
+          collection(firestore, 'users'),
+          where('email', '==', fbUser.email || email)
+        );
+        const legacySnap = await getDocs(legacyQ);
+
+        if (!legacySnap.empty) {
+          const legacyDoc = legacySnap.docs[0];
+          const cleanLegacy = normalizeCloudDates({ ...legacyDoc.data() });
+          const migratedUser: User = {
+            ...(cleanLegacy as User),
+            id: fbUser.uid,
+            firebaseUid: fbUser.uid,
+            status: (cleanLegacy.status as User['status']) || 'ACTIVE',
+            lastLoginAt: new Date(),
+            createdAt: cleanLegacy.createdAt || new Date(),
+            updatedAt: new Date(),
+          };
+          await setDoc(doc(firestore, 'users', fbUser.uid), {
+            ...sanitizeFirestorePayload(migratedUser),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (legacyDoc.id !== fbUser.uid) {
+            try {
+              await deleteDoc(doc(firestore, 'users', legacyDoc.id));
+            } catch {
+              // Non-fatal if cleanup restricted
+            }
+          }
+          userData = migratedUser;
+        } else if (fbUser.email === 'dubadida90@gmail.com' && fbUser.emailVerified) {
+          // Initialize first-time verified Super Admin profile
+          const adminProfile: User = {
+            id: fbUser.uid,
+            firebaseUid: fbUser.uid,
+            fullName: fbUser.displayName || 'System Administrator',
+            email: fbUser.email,
+            phone: normalizedPhone || '0000000000',
+            role: 'SUPER_ADMIN',
+            permissions: ['pos', 'inventory', 'hr', 'sales', 'loans', 'purchases', 'accounting', 'payroll'],
+            status: 'ACTIVE',
+            lastLoginAt: new Date(),
+            createdAt: new Date(),
+          };
+          await setDoc(doc(firestore, 'users', fbUser.uid), {
+            ...sanitizeFirestorePayload(adminProfile),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          userData = adminProfile;
+        }
       }
-    } catch (error) {
-      toast.error('An error occurred during login');
-      console.error(error);
+
+      if (!userData) {
+        await signOut(auth);
+        toast.error('No active ERP profile is linked to this account. Contact your company administrator.');
+        return;
+      }
+
+      if (userData.status === 'SUSPENDED') {
+        await signOut(auth);
+        toast.error('This account is suspended. Please contact your administrator.');
+        return;
+      }
+
+      await setDoc(
+        doc(firestore, 'users', fbUser.uid),
+        {
+          lastLoginAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      await db.users.put(userData);
+
+      let company: Company | null = null;
+      if (userData.role === 'SUPER_ADMIN') {
+        const compSnap = await getDocs(collection(firestore, 'companies'));
+        for (const cDoc of compSnap.docs) {
+          const c = normalizeCloudDates({ id: cDoc.id, ...cDoc.data() }) as Company;
+          await db.companies.put(c);
+        }
+      } else if (userData.companyId) {
+        const compSnap = await getDoc(doc(firestore, 'companies', userData.companyId));
+        if (compSnap.exists()) {
+          company = normalizeCloudDates({ id: compSnap.id, ...compSnap.data() }) as Company;
+          if (company.status === 'SUSPENDED') {
+            await signOut(auth);
+            toast.error('Your company workspace is currently suspended.');
+            return;
+          }
+          await db.companies.put(company);
+          await ensureDefaultAccounts(company.id!);
+        }
+      }
+
+      await recordAuditLog({
+        companyId: company?.id || 'SYSTEM',
+        actor: userData,
+        action: 'USER_LOGIN',
+        entityType: 'USER',
+        entityId: userData.id!,
+        summary: `${userData.fullName} signed in via Firebase Authentication`,
+      });
+
+      setAuth(userData, company);
+      toast.success(`Welcome back, ${userData.fullName}`);
+      navigate('/');
+    } catch (error: any) {
+      const code = error?.code || '';
+      if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        toast.error(
+          'Invalid credentials. If you migrated from an older version, use Password Reset or ask your administrator to re-provision your account.'
+        );
+      } else if (code === 'auth/too-many-requests') {
+        toast.error('Too many failed sign-in attempts. Please wait a moment or reset your password.');
+      } else {
+        toast.error(error?.message || 'Sign in failed. Please check your credentials.');
+      }
+      console.error('Login error:', error);
     } finally {
       setIsLoading(false);
       setIsSyncing(false);
     }
   };
 
+  const handlePasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetEmail.trim()) return;
+    setIsSendingReset(true);
+    try {
+      const targetEmail = resetEmail.includes('@')
+        ? resetEmail.trim().toLowerCase()
+        : resolveLoginIdentifier(resetEmail).email;
+
+      if (targetEmail.endsWith('@hullee.app')) {
+        toast.info(
+          'Phone-only accounts do not receive external email resets. Please ask your Company Admin to reset your access or use your registered recovery email.'
+        );
+        setIsSendingReset(false);
+        return;
+      }
+
+      await sendUserPasswordReset(targetEmail);
+      toast.success(`Password reset link sent to ${targetEmail}`);
+      setIsResetOpen(false);
+      setResetEmail('');
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not send password reset email');
+    } finally {
+      setIsSendingReset(false);
+    }
+  };
+
   return (
-    <div className="flex min-h-screen items-center justify-center bg-muted/50 p-4">
+    <div className="flex min-h-screen items-center justify-center bg-muted/40 p-4">
       <motion.div
-        initial={{ opacity: 0, y: 20 }}
+        initial={{ opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5 }}
+        transition={{ duration: 0.35 }}
         className="w-full max-w-md"
       >
         <div className="mb-8 flex flex-col items-center justify-center gap-2 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-            <Building2 className="h-8 w-8" />
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
+            <Building2 className="h-7 w-7" />
           </div>
-          <h1 className="text-3xl font-bold tracking-tight text-primary">Ulee</h1>
-          <p className="text-muted-foreground">Mobile-First Professional POS</p>
+          <h1 className="text-3xl font-bold tracking-tight text-foreground">Ulee ERP</h1>
+          <p className="text-sm text-muted-foreground">Retail POS, Inventory, Finance & HR Platform</p>
         </div>
 
-        <Card className="border-none shadow-xl overflow-hidden">
+        <Card className="border shadow-lg overflow-hidden">
           <CardHeader className="space-y-1">
             <CardTitle className="text-2xl">Sign in</CardTitle>
             <CardDescription>
-              Enter your phone number and password to continue.
+              Sign in with your registered phone number or administrator email.
             </CardDescription>
           </CardHeader>
           <form onSubmit={handleLogin}>
-            <CardContent className="space-y-4 font-normal">
+            <CardContent className="space-y-4">
+              {typeof navigator !== 'undefined' && !navigator.onLine && (
+                <div className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  <WifiOff className="h-4 w-4 shrink-0" />
+                  <span>You are offline. Signing into a new session requires internet access.</span>
+                </div>
+              )}
+
               {isSyncing ? (
                 <div className="py-8 flex flex-col items-center gap-4 text-center">
-                  <div className="h-12 w-12 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+                  <div className="h-10 w-10 border-4 border-primary border-t-transparent rounded-full animate-spin" />
                   <div className="space-y-1">
-                    <p className="font-bold text-primary animate-pulse">Syncing Business Data...</p>
-                    <p className="text-xs text-muted-foreground">Preparing your dashboard</p>
+                    <p className="font-semibold text-primary">Synchronizing Workspace...</p>
+                    <p className="text-xs text-muted-foreground">Loading your company permissions and ledger</p>
                   </div>
                 </div>
               ) : (
                 <>
                   <div className="space-y-2">
-                    <Label htmlFor="phone">Phone Number</Label>
+                    <Label htmlFor="identifier">Phone Number or Email</Label>
                     <div className="relative">
                       <Phone className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                       <Input
-                        id="phone"
-                        type="tel"
-                        placeholder="+251..."
+                        id="identifier"
+                        type="text"
+                        placeholder="+2519... or admin@domain.com"
                         className="pl-10 h-11"
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
+                        value={identifier}
+                        onChange={(e) => setIdentifier(e.target.value)}
+                        autoComplete="username"
                         required
                       />
                     </div>
@@ -445,6 +336,13 @@ export default function Login() {
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <Label htmlFor="password">Password</Label>
+                      <button
+                        type="button"
+                        onClick={() => setIsResetOpen(true)}
+                        className="text-xs font-medium text-primary hover:underline"
+                      >
+                        Forgot password?
+                      </button>
                     </div>
                     <div className="relative">
                       <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
@@ -455,6 +353,7 @@ export default function Login() {
                         className="pl-10 h-11"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
+                        autoComplete="current-password"
                         required
                       />
                     </div>
@@ -464,13 +363,13 @@ export default function Login() {
             </CardContent>
             {!isSyncing && (
               <CardFooter className="flex flex-col gap-4">
-                <Button type="submit" className="w-full h-11 text-base font-bold" disabled={isLoading}>
-                  {isLoading ? 'Checking...' : 'Login'}
+                <Button type="submit" className="w-full h-11 text-base font-semibold" disabled={isLoading}>
+                  {isLoading ? 'Authenticating...' : 'Sign In'}
                 </Button>
                 <div className="text-center text-sm text-muted-foreground">
-                  Don't have an account?{' '}
-                  <Link to="/register" className="text-primary font-bold hover:underline">
-                    Sign up
+                  New business?{' '}
+                  <Link to="/register" className="text-primary font-semibold hover:underline">
+                    Create Company Account
                   </Link>
                 </div>
               </CardFooter>
@@ -478,11 +377,45 @@ export default function Login() {
           </form>
         </Card>
 
-        <div className="mt-8 text-center text-xs text-muted-foreground space-y-2">
-          <p>&copy; 2026 Ulee. All rights reserved.</p>
-          <p className="opacity-0 hover:opacity-100 transition-opacity">Super Admin: +251992932031 / 341256</p>
+        <div className="mt-6 text-center text-xs text-muted-foreground">
+          <p>&copy; {new Date().getFullYear()} Ulee ERP. Secured with Firebase Authentication.</p>
         </div>
       </motion.div>
+
+      <Dialog open={isResetOpen} onOpenChange={setIsResetOpen}>
+        <DialogContent className="sm:max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <KeyRound className="h-5 w-5 text-primary" />
+              Reset Password / Account Migration
+            </DialogTitle>
+            <DialogDescription>
+              Enter your recovery email address to receive a Firebase password reset link. Staff accounts using phone-only login should contact their Company Administrator to reset access.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handlePasswordReset} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="reset-email">Recovery Email</Label>
+              <Input
+                id="reset-email"
+                type="email"
+                placeholder="you@company.com"
+                value={resetEmail}
+                onChange={(e) => setResetEmail(e.target.value)}
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setIsResetOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={isSendingReset}>
+                {isSendingReset ? 'Sending...' : 'Send Reset Link'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -1,8 +1,747 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // Global default deny safety net
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Global Helpers (Eight Pillars)
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidString(val, min, max) {
+      return val is string && val.size() >= min && val.size() <= max;
+    }
+
+    function isNonNegNumber(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    function isSignedIn() {
+      return request.auth != null &&
+        request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function isVerifiedBootstrapAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email == 'dubadida90@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isAdminDocPresent() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function userDocExists() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return userDocExists() &&
+        (!('status' in getUserData()) || getUserData().status == 'ACTIVE');
+    }
+
+    function isSuperAdmin() {
+      return isVerifiedBootstrapAdmin() ||
+        isAdminDocPresent() ||
+        (isActiveUser() && getUserData().role == 'SUPER_ADMIN');
+    }
+
+    function isCompanyMember(companyId) {
+      return isActiveUser() &&
+        isValidId(companyId) &&
+        'companyId' in getUserData() &&
+        getUserData().companyId == companyId;
+    }
+
+    function isCompanyAdmin(companyId) {
+      return isCompanyMember(companyId) && getUserData().role == 'COMPANY_ADMIN';
+    }
+
+    function isCompanyManager(companyId) {
+      return isCompanyMember(companyId) &&
+        getUserData().role in ['COMPANY_ADMIN', 'MANAGER'];
+    }
+
+    function hasPermission(perm) {
+      return isActiveUser() &&
+        'permissions' in getUserData() &&
+        getUserData().permissions is list &&
+        perm in getUserData().permissions;
+    }
+
+    function noSecrets(data) {
+      return !('passwordHash' in data) &&
+        !('password' in data) &&
+        !('secret' in data);
+    }
+
+    function validPaymentMethod(method) {
+      return method in ['CASH', 'BANK', 'MOBILE'];
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Helpers
+    // -------------------------------------------------------------------------
+    function isValidAdmin(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        isValidString(data.email, 3, 160) &&
+        (!('grantedBy' in data) || isValidString(data.grantedBy, 1, 128)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCompany(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['name', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'logo', 'phone', 'email', 'address', 'taxId',
+          'currency', 'taxRate', 'defaultDiscountRate', 'allowedModules',
+          'ownerUid', 'status', 'createdAt', 'updatedAt', 'version'
+        ]) &&
+        isValidString(data.name, 1, 160) &&
+        (!('id' in data) || isValidId(data.id)) &&
+        (!('email' in data) || isValidString(data.email, 0, 160)) &&
+        (!('phone' in data) || isValidString(data.phone, 0, 40)) &&
+        (!('address' in data) || isValidString(data.address, 0, 300)) &&
+        (!('taxId' in data) || isValidString(data.taxId, 0, 80)) &&
+        (!('currency' in data) || isValidString(data.currency, 1, 12)) &&
+        (!('taxRate' in data) || (isNonNegNumber(data.taxRate) && data.taxRate <= 100)) &&
+        (!('defaultDiscountRate' in data) || (isNonNegNumber(data.defaultDiscountRate) && data.defaultDiscountRate <= 100)) &&
+        (!('allowedModules' in data) || (data.allowedModules is list && data.allowedModules.size() <= 20)) &&
+        (!('ownerUid' in data) || isValidId(data.ownerUid)) &&
+        (!('status' in data) || data.status in ['ACTIVE', 'SUSPENDED']) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUser(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['fullName', 'phone', 'role', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'firebaseUid', 'companyId', 'fullName', 'email', 'recoveryEmail',
+          'phone', 'role', 'permissions', 'address', 'salary', 'departmentId',
+          'status', 'mustChangePassword', 'lastLoginAt', 'work', 'createdAt',
+          'updatedAt', 'version'
+        ]) &&
+        isValidString(data.fullName, 1, 160) &&
+        isValidString(data.phone, 3, 40) &&
+        data.role in ['SUPER_ADMIN', 'COMPANY_ADMIN', 'MANAGER', 'CASHIER', 'EMPLOYEE'] &&
+        (!('id' in data) || isValidId(data.id)) &&
+        (!('firebaseUid' in data) || isValidId(data.firebaseUid)) &&
+        (!('companyId' in data) || data.companyId == null || isValidId(data.companyId)) &&
+        (!('email' in data) || isValidString(data.email, 3, 160)) &&
+        (!('recoveryEmail' in data) || isValidString(data.recoveryEmail, 0, 160)) &&
+        (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 30)) &&
+        (!('salary' in data) || isNonNegNumber(data.salary)) &&
+        (!('status' in data) || data.status in ['ACTIVE', 'SUSPENDED']) &&
+        (!('mustChangePassword' in data) || data.mustChangePassword is bool) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDepartment(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'name']) &&
+        data.keys().hasOnly(['id', 'companyId', 'name', 'description', 'createdAt', 'updatedAt', 'version']) &&
+        isValidId(data.companyId) &&
+        isValidString(data.name, 1, 120) &&
+        (!('description' in data) || isValidString(data.description, 0, 500));
+    }
+
+    function isValidCategory(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'name']) &&
+        data.keys().hasOnly(['id', 'companyId', 'name', 'description', 'createdAt', 'updatedAt', 'version']) &&
+        isValidId(data.companyId) &&
+        isValidString(data.name, 1, 120) &&
+        (!('description' in data) || isValidString(data.description, 0, 500));
+    }
+
+    function isValidSupplier(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'name']) &&
+        data.keys().hasOnly(['id', 'companyId', 'name', 'phone', 'email', 'address', 'balance', 'createdAt', 'updatedAt', 'version']) &&
+        isValidId(data.companyId) &&
+        isValidString(data.name, 1, 160) &&
+        (!('balance' in data) || data.balance is int || data.balance is float);
+    }
+
+    function isValidProduct(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'name', 'quantity', 'costPrice', 'sellingPrice', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'name', 'sku', 'categoryId', 'supplierId', 'description',
+          'quantity', 'lowStockThreshold', 'costPrice', 'sellingPrice', 'unit',
+          'createdAt', 'updatedAt', 'version'
+        ]) &&
+        isValidId(data.companyId) &&
+        isValidString(data.name, 1, 200) &&
+        isNonNegNumber(data.quantity) &&
+        isNonNegNumber(data.costPrice) &&
+        isNonNegNumber(data.sellingPrice) &&
+        (!('lowStockThreshold' in data) || isNonNegNumber(data.lowStockThreshold)) &&
+        (!('unit' in data) || isValidString(data.unit, 1, 32));
+    }
+
+    function isValidStockMovement(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'productId', 'type', 'quantityDelta', 'previousQty', 'newQty', 'actorId', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'productId', 'productName', 'type', 'quantityDelta',
+          'previousQty', 'newQty', 'referenceId', 'referenceType', 'actorId',
+          'actorName', 'reason', 'createdAt'
+        ]) &&
+        isValidId(data.companyId) &&
+        isValidId(data.productId) &&
+        data.type in ['SALE', 'PURCHASE', 'ADJUSTMENT', 'REVERSAL', 'INITIAL'] &&
+        (data.quantityDelta is int || data.quantityDelta is float) &&
+        isNonNegNumber(data.previousQty) &&
+        isNonNegNumber(data.newQty) &&
+        isValidId(data.actorId);
+    }
+
+    function isValidSale(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'userId', 'total', 'date']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'userId', 'cashierName', 'receiptNumber', 'date',
+          'subtotal', 'tax', 'taxRate', 'discount', 'total', 'paymentMethod',
+          'paymentStatus', 'customerName', 'idempotencyKey', 'voidReason',
+          'voidedBy', 'voidedAt', 'createdAt', 'updatedAt', 'version'
+        ]) &&
+        isValidId(data.companyId) &&
+        isValidId(data.userId) &&
+        isNonNegNumber(data.total) &&
+        (!('subtotal' in data) || isNonNegNumber(data.subtotal)) &&
+        (!('tax' in data) || isNonNegNumber(data.tax)) &&
+        (!('discount' in data) || isNonNegNumber(data.discount)) &&
+        (!('paymentMethod' in data) || validPaymentMethod(data.paymentMethod)) &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['PAID', 'VOIDED', 'REFUNDED', 'PENDING_SYNC']);
+    }
+
+    function isValidSaleItem(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'saleId', 'productId', 'quantity', 'unitPrice', 'totalPrice']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'saleId', 'productId', 'productName',
+          'quantity', 'unitPrice', 'costPrice', 'totalPrice', 'createdAt'
+        ]) &&
+        isValidId(data.companyId) &&
+        isValidId(data.saleId) &&
+        isValidId(data.productId) &&
+        isNonNegNumber(data.quantity) &&
+        isNonNegNumber(data.unitPrice) &&
+        isNonNegNumber(data.totalPrice);
+    }
+
+    function isValidPurchase(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'supplierId', 'date', 'total']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'supplierId', 'supplierName', 'invoiceNumber', 'date',
+          'subtotal', 'tax', 'total', 'paidAmount', 'paymentStatus', 'status',
+          'paymentMethod', 'notes', 'createdBy', 'createdAt', 'updatedAt', 'version'
+        ]) &&
+        isValidId(data.companyId) &&
+        isValidId(data.supplierId) &&
+        isNonNegNumber(data.total);
+    }
+
+    function isValidPurchaseItem(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'purchaseId', 'productId', 'quantity', 'costPrice']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'purchaseId', 'productId', 'productName',
+          'quantity', 'costPrice', 'totalPrice', 'createdAt'
+        ]) &&
+        isValidId(data.companyId) &&
+        isValidId(data.purchaseId) &&
+        isValidId(data.productId) &&
+        isNonNegNumber(data.quantity) &&
+        isNonNegNumber(data.costPrice);
+    }
+
+    function isValidSupplierPayment(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'supplierId', 'amount', 'date', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'supplierId', 'purchaseId', 'amount',
+          'paymentMethod', 'date', 'notes', 'recordedBy', 'createdAt'
+        ]) &&
+        isValidId(data.companyId) &&
+        isValidId(data.supplierId) &&
+        isNonNegNumber(data.amount);
+    }
+
+    function isValidTransaction(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'type', 'category', 'amount', 'date']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'type', 'category', 'amount', 'description', 'date',
+          'approvalStatus', 'approvedBy', 'paymentMethod', 'referenceId',
+          'referenceType', 'createdBy', 'createdAt', 'updatedAt', 'version'
+        ]) &&
+        isValidId(data.companyId) &&
+        data.type in ['INCOME', 'EXPENSE'] &&
+        isValidString(data.category, 1, 120) &&
+        isNonNegNumber(data.amount) &&
+        (!('approvalStatus' in data) || data.approvalStatus in ['APPROVED', 'PENDING', 'REJECTED']);
+    }
+
+    function isValidLoan(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'borrowerName', 'amount', 'type', 'status', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'borrowerName', 'phone', 'amount', 'remainingAmount',
+          'type', 'status', 'dueDate', 'description', 'createdAt', 'updatedAt', 'version'
+        ]) &&
+        isValidId(data.companyId) &&
+        isValidString(data.borrowerName, 1, 160) &&
+        isNonNegNumber(data.amount) &&
+        (!('remainingAmount' in data) || isNonNegNumber(data.remainingAmount)) &&
+        data.type in ['GIVEN', 'TAKEN'] &&
+        data.status in ['PENDING', 'PARTIAL', 'PAID'];
+    }
+
+    function isValidLoanRepayment(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'loanId', 'amount', 'date', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'loanId', 'amount', 'paymentMethod',
+          'date', 'notes', 'recordedBy', 'createdAt'
+        ]) &&
+        isValidId(data.companyId) &&
+        isValidId(data.loanId) &&
+        isNonNegNumber(data.amount);
+    }
+
+    function isValidAttendance(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'employeeId', 'date', 'checkIn', 'status']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'employeeId', 'date', 'checkIn', 'checkOut',
+          'status', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.companyId) &&
+        isValidId(data.employeeId) &&
+        data.status in ['PRESENT', 'ABSENT', 'LATE', 'LEAVE'];
+    }
+
+    function isValidAccount(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'code', 'name', 'type', 'normalBalance', 'balance', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'code', 'name', 'type', 'normalBalance',
+          'balance', 'isSystem', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.companyId) &&
+        isValidString(data.code, 1, 32) &&
+        isValidString(data.name, 1, 160) &&
+        data.type in ['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE'] &&
+        data.normalBalance in ['DEBIT', 'CREDIT'] &&
+        (data.balance is int || data.balance is float);
+    }
+
+    function isValidJournalEntry(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'entryNumber', 'date', 'description', 'lines', 'totalDebit', 'totalCredit', 'status', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'entryNumber', 'date', 'description', 'referenceId',
+          'referenceType', 'lines', 'totalDebit', 'totalCredit', 'status',
+          'reversesEntryId', 'createdBy', 'createdAt'
+        ]) &&
+        isValidId(data.companyId) &&
+        isValidString(data.entryNumber, 1, 64) &&
+        isValidString(data.description, 1, 400) &&
+        data.lines is list &&
+        data.lines.size() >= 2 &&
+        data.lines.size() <= 50 &&
+        isNonNegNumber(data.totalDebit) &&
+        isNonNegNumber(data.totalCredit) &&
+        data.totalDebit == data.totalCredit &&
+        data.status in ['POSTED', 'REVERSED'] &&
+        isValidId(data.createdBy);
+    }
+
+    function isValidPayrollRun(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'periodLabel', 'totalGross', 'totalDeductions', 'totalNet', 'status', 'employeeCount', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'periodLabel', 'periodStart', 'periodEnd',
+          'totalGross', 'totalDeductions', 'totalNet', 'status', 'employeeCount',
+          'paidAt', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.companyId) &&
+        isValidString(data.periodLabel, 1, 80) &&
+        isNonNegNumber(data.totalGross) &&
+        isNonNegNumber(data.totalDeductions) &&
+        isNonNegNumber(data.totalNet) &&
+        data.status in ['DRAFT', 'APPROVED', 'PAID'] &&
+        isValidId(data.createdBy);
+    }
+
+    function isValidPayslip(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'payrollRunId', 'employeeId', 'employeeName', 'baseSalary', 'netPay', 'status', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'payrollRunId', 'employeeId', 'employeeName',
+          'baseSalary', 'allowances', 'deductions', 'incomeTax', 'pension',
+          'netPay', 'daysWorked', 'status', 'paidAt', 'createdAt'
+        ]) &&
+        isValidId(data.companyId) &&
+        isValidId(data.payrollRunId) &&
+        isValidId(data.employeeId) &&
+        isValidString(data.employeeName, 1, 160) &&
+        isNonNegNumber(data.baseSalary) &&
+        isNonNegNumber(data.netPay) &&
+        data.status in ['PENDING', 'PAID'];
+    }
+
+    function isValidAuditLog(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'actorId', 'actorName', 'actorRole', 'action', 'entityType', 'entityId', 'summary', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'actorId', 'actorName', 'actorRole',
+          'action', 'entityType', 'entityId', 'summary', 'metadata', 'createdAt'
+        ]) &&
+        isValidString(data.companyId, 1, 128) &&
+        isValidId(data.actorId) &&
+        isValidString(data.actorName, 1, 160) &&
+        isValidString(data.actorRole, 1, 40) &&
+        isValidString(data.action, 1, 80) &&
+        isValidString(data.entityType, 1, 80) &&
+        isValidString(data.entityId, 1, 128) &&
+        isValidString(data.summary, 1, 500);
+    }
+
+    function isValidNotification(data) {
+      return noSecrets(data) &&
+        data.keys().hasAll(['companyId', 'type', 'severity', 'title', 'message', 'read', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'type', 'severity', 'title', 'message',
+          'entityType', 'entityId', 'read', 'createdAt'
+        ]) &&
+        isValidId(data.companyId) &&
+        data.type in ['LOW_STOCK', 'OVERDUE_LOAN', 'SYNC_FAILED', 'EXPENSE_PENDING', 'PAYROLL_DUE', 'SYSTEM'] &&
+        data.severity in ['info', 'warning', 'critical'] &&
+        isValidString(data.title, 1, 160) &&
+        isValidString(data.message, 1, 500) &&
+        data.read is bool;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Match Rules
+    // -------------------------------------------------------------------------
+
+    match /test/{docId} {
+      allow get: if isSignedIn() && isValidId(docId);
+    }
+
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && isValidId(adminId) && isValidAdmin(incoming()) && incoming().uid == adminId;
+      allow delete: if isSuperAdmin() && isValidId(adminId) && adminId != request.auth.uid;
+    }
+
+    match /companies/{companyId} {
+      allow get: if isValidId(companyId) && (isSuperAdmin() || isCompanyMember(companyId) || (isSignedIn() && existing().ownerUid == request.auth.uid));
+      allow list: if isSuperAdmin() || isCompanyMember(companyId);
+      allow create: if isSignedIn() &&
+        isValidId(companyId) &&
+        isValidCompany(incoming()) &&
+        incoming().createdAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (!userDocExists() && incoming().ownerUid == request.auth.uid && (!('status' in incoming()) || incoming().status == 'ACTIVE'))
+        );
+      allow update: if isSignedIn() &&
+        isValidId(companyId) &&
+        isValidCompany(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isSuperAdmin() ||
+          (
+            isCompanyAdmin(companyId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'logo', 'phone', 'email', 'address', 'taxId',
+              'currency', 'taxRate', 'defaultDiscountRate', 'updatedAt', 'version'
+            ])
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(companyId);
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() &&
+        isValidId(userId) &&
+        (
+          request.auth.uid == userId ||
+          isSuperAdmin() ||
+          (isActiveUser() && existing().companyId == getUserData().companyId && getUserData().role in ['COMPANY_ADMIN', 'MANAGER']) ||
+          (existing().email == request.auth.token.email)
+        );
+      allow list: if isSuperAdmin() ||
+        (isActiveUser() && existing().companyId == getUserData().companyId && getUserData().role in ['COMPANY_ADMIN', 'MANAGER']) ||
+        (isSignedIn() && existing().email == request.auth.token.email);
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUser(incoming()) &&
+        incoming().createdAt == request.time &&
+        (
+          isSuperAdmin() ||
+          // Self-registration as COMPANY_ADMIN of a newly created company owned by caller
+          (
+            request.auth.uid == userId &&
+            !userDocExists() &&
+            incoming().role == 'COMPANY_ADMIN' &&
+            isValidId(incoming().companyId) &&
+            exists(/databases/$(database)/documents/companies/$(incoming().companyId)) &&
+            get(/databases/$(database)/documents/companies/$(incoming().companyId)).data.ownerUid == request.auth.uid &&
+            (!('status' in incoming()) || incoming().status == 'ACTIVE')
+          ) ||
+          // Company Admin onboarding staff within their own company (never SUPER_ADMIN or COMPANY_ADMIN)
+          (
+            isCompanyAdmin(incoming().companyId) &&
+            incoming().role in ['MANAGER', 'CASHIER', 'EMPLOYEE']
+          )
+        );
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUser(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isSuperAdmin() ||
+          (
+            isCompanyAdmin(existing().companyId) &&
+            incoming().companyId == existing().companyId &&
+            existing().role != 'SUPER_ADMIN' &&
+            incoming().role in ['MANAGER', 'CASHIER', 'EMPLOYEE'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'email', 'recoveryEmail', 'phone', 'role', 'permissions',
+              'address', 'salary', 'departmentId', 'status', 'mustChangePassword',
+              'updatedAt', 'version'
+            ])
+          ) ||
+          (
+            request.auth.uid == userId &&
+            incoming().role == existing().role &&
+            incoming().companyId == existing().companyId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'phone', 'recoveryEmail', 'address', 'mustChangePassword',
+              'lastLoginAt', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() &&
+        isValidId(userId) &&
+        (
+          (isSuperAdmin() && userId != request.auth.uid) ||
+          (isCompanyAdmin(existing().companyId) && userId != request.auth.uid && existing().role != 'SUPER_ADMIN')
+        );
+    }
+
+    match /departments/{deptId} {
+      allow get: if isValidId(deptId) && (isSuperAdmin() || isCompanyMember(existing().companyId));
+      allow list: if isSuperAdmin() || isCompanyMember(existing().companyId);
+      allow create: if isValidId(deptId) && isValidDepartment(incoming()) && (isSuperAdmin() || isCompanyManager(incoming().companyId));
+      allow update: if isValidId(deptId) && isValidDepartment(incoming()) && incoming().companyId == existing().companyId && (isSuperAdmin() || isCompanyManager(existing().companyId));
+      allow delete: if isValidId(deptId) && (isSuperAdmin() || isCompanyManager(existing().companyId));
+    }
+
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId) && (isSuperAdmin() || isCompanyMember(existing().companyId));
+      allow list: if isSuperAdmin() || isCompanyMember(existing().companyId);
+      allow create: if isValidId(categoryId) && isValidCategory(incoming()) && (isSuperAdmin() || isCompanyManager(incoming().companyId) || (isCompanyMember(incoming().companyId) && hasPermission('inventory')));
+      allow update: if isValidId(categoryId) && isValidCategory(incoming()) && incoming().companyId == existing().companyId && (isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && hasPermission('inventory')));
+      allow delete: if isValidId(categoryId) && (isSuperAdmin() || isCompanyManager(existing().companyId));
+    }
+
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && (isSuperAdmin() || isCompanyMember(existing().companyId));
+      allow list: if isSuperAdmin() || isCompanyMember(existing().companyId);
+      allow create: if isValidId(supplierId) && isValidSupplier(incoming()) && (isSuperAdmin() || isCompanyManager(incoming().companyId) || (isCompanyMember(incoming().companyId) && hasPermission('inventory')));
+      allow update: if isValidId(supplierId) && isValidSupplier(incoming()) && incoming().companyId == existing().companyId && (isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && hasPermission('inventory')));
+      allow delete: if isValidId(supplierId) && (isSuperAdmin() || isCompanyAdmin(existing().companyId));
+    }
+
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (isSuperAdmin() || isCompanyMember(existing().companyId));
+      allow list: if isSuperAdmin() || isCompanyMember(existing().companyId);
+      allow create: if isValidId(productId) && isValidProduct(incoming()) && (isSuperAdmin() || isCompanyManager(incoming().companyId) || (isCompanyMember(incoming().companyId) && hasPermission('inventory')));
+      allow update: if isValidId(productId) && isValidProduct(incoming()) && incoming().companyId == existing().companyId && (
+        isSuperAdmin() ||
+        isCompanyManager(existing().companyId) ||
+        (isCompanyMember(existing().companyId) && hasPermission('inventory')) ||
+        (
+          isCompanyMember(existing().companyId) &&
+          hasPermission('pos') &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt', 'version']) &&
+          incoming().quantity >= 0
+        )
+      );
+      allow delete: if isValidId(productId) && (isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && hasPermission('inventory')));
+    }
+
+    match /stockMovements/{movementId} {
+      allow get: if isValidId(movementId) && (isSuperAdmin() || isCompanyMember(existing().companyId));
+      allow list: if isSuperAdmin() || isCompanyMember(existing().companyId);
+      allow create: if isValidId(movementId) && isValidStockMovement(incoming()) && (isSuperAdmin() || isCompanyMember(incoming().companyId));
+      allow update, delete: if false;
+    }
+
+    match /sales/{saleId} {
+      allow get: if isValidId(saleId) && (isSuperAdmin() || isCompanyMember(existing().companyId));
+      allow list: if isSuperAdmin() || isCompanyMember(existing().companyId);
+      allow create: if isValidId(saleId) && isValidSale(incoming()) && (
+        isSuperAdmin() ||
+        (isCompanyMember(incoming().companyId) && (isCompanyManager(incoming().companyId) || hasPermission('pos')) && incoming().userId == request.auth.uid)
+      );
+      allow update: if isValidId(saleId) && isValidSale(incoming()) && incoming().companyId == existing().companyId && (
+        isSuperAdmin() ||
+        (
+          isCompanyManager(existing().companyId) &&
+          existing().paymentStatus != 'VOIDED' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'voidReason', 'voidedBy', 'voidedAt', 'updatedAt', 'version'])
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /saleItems/{itemId} {
+      allow get: if isValidId(itemId) && (isSuperAdmin() || isCompanyMember(existing().companyId));
+      allow list: if isSuperAdmin() || isCompanyMember(existing().companyId);
+      allow create: if isValidId(itemId) && isValidSaleItem(incoming()) && (isSuperAdmin() || isCompanyMember(incoming().companyId));
+      allow update, delete: if false;
+    }
+
+    match /purchases/{purchaseId} {
+      allow get: if isValidId(purchaseId) && (isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && hasPermission('inventory')));
+      allow list: if isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && hasPermission('inventory'));
+      allow create: if isValidId(purchaseId) && isValidPurchase(incoming()) && (isSuperAdmin() || isCompanyManager(incoming().companyId) || (isCompanyMember(incoming().companyId) && hasPermission('inventory')));
+      allow update: if isValidId(purchaseId) && isValidPurchase(incoming()) && incoming().companyId == existing().companyId && (isSuperAdmin() || isCompanyManager(existing().companyId));
+      allow delete: if isValidId(purchaseId) && (isSuperAdmin() || isCompanyAdmin(existing().companyId));
+    }
+
+    match /purchaseItems/{itemId} {
+      allow get: if isValidId(itemId) && (isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && hasPermission('inventory')));
+      allow list: if isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && hasPermission('inventory'));
+      allow create: if isValidId(itemId) && isValidPurchaseItem(incoming()) && (isSuperAdmin() || isCompanyManager(incoming().companyId) || (isCompanyMember(incoming().companyId) && hasPermission('inventory')));
+      allow update: if isValidId(itemId) && isValidPurchaseItem(incoming()) && incoming().companyId == existing().companyId && (isSuperAdmin() || isCompanyManager(existing().companyId));
+      allow delete: if isValidId(itemId) && (isSuperAdmin() || isCompanyAdmin(existing().companyId));
+    }
+
+    match /supplierPayments/{paymentId} {
+      allow get: if isValidId(paymentId) && (isSuperAdmin() || isCompanyManager(existing().companyId));
+      allow list: if isSuperAdmin() || isCompanyManager(existing().companyId);
+      allow create: if isValidId(paymentId) && isValidSupplierPayment(incoming()) && (isSuperAdmin() || isCompanyManager(incoming().companyId));
+      allow update, delete: if false;
+    }
+
+    match /transactions/{txId} {
+      allow get: if isValidId(txId) && (isSuperAdmin() || isCompanyMember(existing().companyId));
+      allow list: if isSuperAdmin() || isCompanyMember(existing().companyId);
+      allow create: if isValidId(txId) && isValidTransaction(incoming()) && (isSuperAdmin() || isCompanyMember(incoming().companyId));
+      allow update: if isValidId(txId) && isValidTransaction(incoming()) && incoming().companyId == existing().companyId && (isSuperAdmin() || isCompanyManager(existing().companyId));
+      allow delete: if isValidId(txId) && (isSuperAdmin() || isCompanyManager(existing().companyId));
+    }
+
+    match /loans/{loanId} {
+      allow get: if isValidId(loanId) && (isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && hasPermission('loans')));
+      allow list: if isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && hasPermission('loans'));
+      allow create: if isValidId(loanId) && isValidLoan(incoming()) && (isSuperAdmin() || isCompanyManager(incoming().companyId) || (isCompanyMember(incoming().companyId) && hasPermission('loans')));
+      allow update: if isValidId(loanId) && isValidLoan(incoming()) && incoming().companyId == existing().companyId && (isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && hasPermission('loans')));
+      allow delete: if isValidId(loanId) && (isSuperAdmin() || isCompanyAdmin(existing().companyId));
+    }
+
+    match /loanRepayments/{repaymentId} {
+      allow get: if isValidId(repaymentId) && (isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && hasPermission('loans')));
+      allow list: if isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && hasPermission('loans'));
+      allow create: if isValidId(repaymentId) && isValidLoanRepayment(incoming()) && (isSuperAdmin() || isCompanyManager(incoming().companyId) || (isCompanyMember(incoming().companyId) && hasPermission('loans')));
+      allow update, delete: if false;
+    }
+
+    match /attendance/{attendanceId} {
+      allow get: if isValidId(attendanceId) && (isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && existing().employeeId == request.auth.uid));
+      allow list: if isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && existing().employeeId == request.auth.uid);
+      allow create: if isValidId(attendanceId) && isValidAttendance(incoming()) && (isSuperAdmin() || isCompanyManager(incoming().companyId) || (isCompanyMember(incoming().companyId) && incoming().employeeId == request.auth.uid));
+      allow update: if isValidId(attendanceId) && isValidAttendance(incoming()) && incoming().companyId == existing().companyId && (isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && existing().employeeId == request.auth.uid));
+      allow delete: if isValidId(attendanceId) && (isSuperAdmin() || isCompanyManager(existing().companyId));
+    }
+
+    match /accounts/{accountId} {
+      allow get: if isValidId(accountId) && (isSuperAdmin() || isCompanyManager(existing().companyId));
+      allow list: if isSuperAdmin() || isCompanyManager(existing().companyId);
+      allow create: if isValidId(accountId) && isValidAccount(incoming()) && (isSuperAdmin() || isCompanyManager(incoming().companyId));
+      allow update: if isValidId(accountId) && isValidAccount(incoming()) && incoming().companyId == existing().companyId && (isSuperAdmin() || isCompanyMember(existing().companyId));
+      allow delete: if isValidId(accountId) && (isSuperAdmin() || isCompanyAdmin(existing().companyId));
+    }
+
+    match /journalEntries/{entryId} {
+      allow get: if isValidId(entryId) && (isSuperAdmin() || isCompanyManager(existing().companyId));
+      allow list: if isSuperAdmin() || isCompanyManager(existing().companyId);
+      allow create: if isValidId(entryId) && isValidJournalEntry(incoming()) && (isSuperAdmin() || isCompanyMember(incoming().companyId));
+      allow update: if isValidId(entryId) && isValidJournalEntry(incoming()) && incoming().companyId == existing().companyId && (
+        isSuperAdmin() ||
+        (
+          isCompanyManager(existing().companyId) &&
+          existing().status == 'POSTED' &&
+          incoming().status == 'REVERSED' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /payrollRuns/{runId} {
+      allow get: if isValidId(runId) && (isSuperAdmin() || isCompanyManager(existing().companyId));
+      allow list: if isSuperAdmin() || isCompanyManager(existing().companyId);
+      allow create: if isValidId(runId) && isValidPayrollRun(incoming()) && (isSuperAdmin() || isCompanyAdmin(incoming().companyId) || isCompanyManager(incoming().companyId));
+      allow update: if isValidId(runId) && isValidPayrollRun(incoming()) && incoming().companyId == existing().companyId && (isSuperAdmin() || isCompanyAdmin(existing().companyId) || isCompanyManager(existing().companyId));
+      allow delete: if isValidId(runId) && (isSuperAdmin() || isCompanyAdmin(existing().companyId)) && existing().status == 'DRAFT';
+    }
+
+    match /payslips/{payslipId} {
+      allow get: if isValidId(payslipId) && (isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && existing().employeeId == request.auth.uid));
+      allow list: if isSuperAdmin() || isCompanyManager(existing().companyId) || (isCompanyMember(existing().companyId) && existing().employeeId == request.auth.uid);
+      allow create: if isValidId(payslipId) && isValidPayslip(incoming()) && (isSuperAdmin() || isCompanyManager(incoming().companyId));
+      allow update: if isValidId(payslipId) && isValidPayslip(incoming()) && incoming().companyId == existing().companyId && (isSuperAdmin() || isCompanyAdmin(existing().companyId));
+      allow delete: if isValidId(payslipId) && (isSuperAdmin() || isCompanyAdmin(existing().companyId)) && existing().status == 'PENDING';
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && (isSuperAdmin() || isCompanyManager(existing().companyId));
+      allow list: if isSuperAdmin() || isCompanyManager(existing().companyId);
+      allow create: if isValidId(logId) && isValidAuditLog(incoming()) && (isSuperAdmin() || isCompanyMember(incoming().companyId));
+      allow update, delete: if false;
+    }
+
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && (isSuperAdmin() || isCompanyMember(existing().companyId));
+      allow list: if isSuperAdmin() || isCompanyMember(existing().companyId);
+      allow create: if isValidId(notifId) && isValidNotification(incoming()) && (isSuperAdmin() || isCompanyMember(incoming().companyId));
+      allow update: if isValidId(notifId) && isValidNotification(incoming()) && incoming().companyId == existing().companyId && (isSuperAdmin() || isCompanyMember(existing().companyId));
+      allow delete: if isValidId(notifId) && (isSuperAdmin() || isCompanyManager(existing().companyId));
     }
   }
 }
