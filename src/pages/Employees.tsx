@@ -1,7 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { db, type Attendance, type User } from '@/src/lib/db';
 import { useAuthStore } from '@/src/store/useAuthStore';
-import { normalizePhone, formatPhoneToEmail, createSecondaryAuthUser } from '@/src/lib/firebase';
+import {
+  normalizePhone,
+  formatPhoneToEmail,
+  createSecondaryAuthUser,
+  getFriendlyAuthError,
+} from '@/src/lib/firebase';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Card,
@@ -213,7 +218,7 @@ export default function Employees() {
       setSelectedPermissions(['pos']);
       setIsAddOpen(false);
     } catch (err: any) {
-      toast.error('Onboarding failed: ' + (err?.message || 'Unknown error'));
+      toast.error('Onboarding failed: ' + getFriendlyAuthError(err, 'provision'));
     }
   };
 

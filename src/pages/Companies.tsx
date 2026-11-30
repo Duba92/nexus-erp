@@ -5,6 +5,7 @@ import {
   normalizePhone,
   formatPhoneToEmail,
   createSecondaryAuthUser,
+  getFriendlyAuthError,
 } from '@/src/lib/firebase';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
@@ -162,7 +163,7 @@ export default function Companies() {
       formElement.reset();
       setIsCreateOpen(false);
     } catch (err: any) {
-      toast.error('Provisioning failed: ' + (err?.message || 'Unknown error'));
+      toast.error('Provisioning failed: ' + getFriendlyAuthError(err, 'provision'));
     }
   };
 

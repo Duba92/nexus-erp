@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import Dexie from 'dexie';
-import { normalizePhone, resolveLoginIdentifier, sanitizeFirestorePayload } from '@/src/lib/firebase';
+import {
+  normalizePhone,
+  resolveLoginIdentifier,
+  sanitizeFirestorePayload,
+  getFriendlyAuthError,
+} from '@/src/lib/firebase';
 import { db } from '@/src/lib/db';
 
 describe('Authentication & Secret Hygiene', () => {
@@ -122,5 +127,20 @@ describe('Authentication & Secret Hygiene', () => {
     v2.close();
     await Dexie.delete(tempName);
     expect(db.name).toBe('HulleePOS_DB_v4');
+  });
+
+  it('maps auth/operation-not-allowed and other Firebase Auth codes into actionable guidance', () => {
+    const regMsg = getFriendlyAuthError({ code: 'auth/operation-not-allowed', message: 'Firebase: Error (auth/operation-not-allowed).' }, 'register');
+    expect(regMsg).toContain('Continue with Google');
+    expect(regMsg).toContain('Email/Password');
+
+    const provMsg = getFriendlyAuthError({ code: 'auth/operation-not-allowed' }, 'provision');
+    expect(provMsg).toContain('Firebase Console');
+    expect(provMsg).toContain('Sign-in method');
+
+    expect(getFriendlyAuthError({ code: 'auth/email-already-in-use' }, 'register')).toContain('already registered');
+    expect(getFriendlyAuthError({ code: 'auth/popup-blocked' }, 'login')).toContain('blocked');
+    expect(getFriendlyAuthError({ code: 'auth/unauthorized-domain' }, 'login')).toContain('Authorized domains');
+    expect(getFriendlyAuthError(new Error('{"error":"Missing or insufficient permissions"}'), 'login')).toBe('Missing or insufficient permissions');
   });
 });

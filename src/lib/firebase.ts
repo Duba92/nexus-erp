@@ -5,6 +5,9 @@ import {
   sendPasswordResetEmail,
   browserLocalPersistence,
   setPersistence,
+  GoogleAuthProvider,
+  signInWithPopup,
+  type UserCredential,
 } from 'firebase/auth';
 import {
   getFirestore,
@@ -203,3 +206,63 @@ export const createSecondaryAuthUser = async (identifier: string, password: stri
     throw error;
   }
 };
+
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const signInWithGooglePopup = async (): Promise<UserCredential> => {
+  return signInWithPopup(auth, googleProvider);
+};
+
+export type AuthErrorContext = 'login' | 'register' | 'provision';
+
+export const getFriendlyAuthError = (
+  error: unknown,
+  context: AuthErrorContext = 'login'
+): string => {
+  const code = typeof error === 'object' && error !== null && 'code' in error
+    ? String((error as { code?: unknown }).code || '')
+    : '';
+  const message = error instanceof Error ? error.message : String(error || '');
+
+  if (code === 'auth/operation-not-allowed' || message.includes('auth/operation-not-allowed')) {
+    if (context === 'provision') {
+      return 'Email/Password sign-in is disabled in Firebase Authentication. Enable the Email/Password provider in Firebase Console (Authentication -> Sign-in method) to provision phone/password accounts.';
+    }
+    return 'Email/Password sign-in is disabled on this Firebase project. Use "Continue with Google" or enable Email/Password in Firebase Console (Authentication -> Sign-in method).';
+  }
+
+  switch (code) {
+    case 'auth/email-already-in-use':
+      return 'This phone number or email is already registered. Please sign in instead.';
+    case 'auth/weak-password':
+      return 'Password is too weak. Choose a stronger password (at least 8 characters).';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Account not found or password incorrect. Since email/password sign-in requires Firebase Console configuration, please use "Continue with Google" or create a new company account.';
+    case 'auth/too-many-requests':
+      return 'Too many failed attempts. Please wait a moment or reset your password.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google sign-in popup was closed before completing.';
+    case 'auth/popup-blocked':
+      return 'Google sign-in popup was blocked by your browser. Please allow popups and try again.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not authorized in Firebase Authentication -> Settings -> Authorized domains.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email under a different sign-in provider.';
+    default: {
+      if (message.startsWith('{') && message.includes('"error"')) {
+        try {
+          const parsed = JSON.parse(message) as { error?: string };
+          if (parsed.error) return parsed.error;
+        } catch {
+          // Fallback to raw message
+        }
+      }
+      return message || 'Authentication failed. Please try again.';
+    }
+  }
+};
+

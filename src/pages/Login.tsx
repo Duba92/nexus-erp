@@ -1,28 +1,16 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { db, type Company, type User } from '@/src/lib/db';
 import {
   auth,
-  firestore,
   resolveLoginIdentifier,
   sendUserPasswordReset,
-  sanitizeFirestorePayload,
+  signInWithGooglePopup,
+  normalizePhone,
+  getFriendlyAuthError,
 } from '@/src/lib/firebase';
-import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
-import {
-  doc,
-  getDoc,
-  collection,
-  query,
-  where,
-  getDocs,
-  serverTimestamp,
-  setDoc,
-  deleteDoc,
-} from 'firebase/firestore';
+import { createCompanyWorkspaceForUser, resolveExistingWorkspaceSession } from '@/src/lib/authSession';
+import { signInWithEmailAndPassword, signOut, type User as FirebaseUser } from 'firebase/auth';
 import { useAuthStore } from '@/src/store/useAuthStore';
-import { ensureDefaultAccounts } from '@/src/lib/accounting';
-import { recordAuditLog } from '@/src/lib/audit';
 import { Button } from '@/src/components/ui/button';
 import { Input } from '@/src/components/ui/input';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/src/components/ui/card';
@@ -36,40 +24,102 @@ import {
   DialogTitle,
 } from '@/src/components/ui/dialog';
 import { toast } from 'sonner';
-import { Building2, Lock, Phone, KeyRound, WifiOff } from 'lucide-react';
+import { Building2, Lock, Phone, KeyRound, WifiOff, AlertTriangle } from 'lucide-react';
 import { motion } from 'motion/react';
 
-function normalizeCloudDates(raw: Record<string, any>): Record<string, any> {
-  const out = { ...raw };
-  delete out.passwordHash;
-  delete out.password;
-  delete out.secret;
-  for (const key of ['createdAt', 'updatedAt', 'lastLoginAt']) {
-    const val = out[key];
-    if (val && typeof val.toDate === 'function') {
-      out[key] = val.toDate();
-    } else if (val && typeof val.seconds === 'number') {
-      out[key] = new Date(val.seconds * 1000);
-    }
-  }
-  if (!out.createdAt) out.createdAt = new Date();
-  return out;
+function GoogleMark() {
+  return (
+    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+      />
+    </svg>
+  );
 }
 
 export default function Login() {
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [providerDisabledNotice, setProviderDisabledNotice] = useState(false);
   const [isResetOpen, setIsResetOpen] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
   const [isSendingReset, setIsSendingReset] = useState(false);
+  const [pendingGoogleUser, setPendingGoogleUser] = useState<FirebaseUser | null>(null);
+  const [googleDetails, setGoogleDetails] = useState({
+    fullName: '',
+    phone: '',
+    companyName: '',
+  });
 
   const setAuth = useAuthStore((state) => state.setAuth);
   const navigate = useNavigate();
 
+  const applySessionResolution = async (
+    fbUser: FirebaseUser,
+    fallbackPhone: string | undefined,
+    allowOnboardingDialog: boolean
+  ) => {
+    const resolution = await resolveExistingWorkspaceSession(fbUser, fallbackPhone);
+
+    if (resolution.status === 'authenticated') {
+      setAuth(resolution.user, resolution.company);
+      toast.success(`Welcome back, ${resolution.user.fullName}`);
+      navigate('/');
+      return;
+    }
+
+    if (resolution.status === 'unverified-admin') {
+      await signOut(auth);
+      toast.error('Please verify your administrator email address before signing in.');
+      return;
+    }
+
+    if (resolution.status === 'suspended') {
+      await signOut(auth);
+      toast.error('This account is suspended. Please contact your administrator.');
+      return;
+    }
+
+    if (resolution.status === 'suspended-company') {
+      await signOut(auth);
+      toast.error('Your company workspace is currently suspended.');
+      return;
+    }
+
+    if (allowOnboardingDialog) {
+      setGoogleDetails({
+        fullName: fbUser.displayName || '',
+        phone: '',
+        companyName: '',
+      });
+      setPendingGoogleUser(fbUser);
+      return;
+    }
+
+    await signOut(auth);
+    toast.error('No active ERP profile is linked to this account. Contact your company administrator.');
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    setProviderDisabledNotice(false);
+
     if (!identifier.trim() || !password) {
       toast.error('Please enter your phone number (or email) and password.');
       return;
@@ -84,166 +134,88 @@ export default function Login() {
     try {
       const { email, normalizedPhone } = resolveLoginIdentifier(identifier);
       const userCredential = await signInWithEmailAndPassword(auth, email, password);
-      const fbUser = userCredential.user;
-
       setIsSyncing(true);
-
-      // Verified bootstrap Super Admin check
-      if (fbUser.email === 'dubadida90@gmail.com') {
-        if (!fbUser.emailVerified) {
-          await signOut(auth);
-          toast.error('Please verify your administrator email address before signing in.');
-          return;
-        }
-        await setDoc(
-          doc(firestore, 'admins', fbUser.uid),
-          {
-            uid: fbUser.uid,
-            email: fbUser.email,
-            grantedBy: 'verified-bootstrap',
-            createdAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      }
-
-      // Fetch user document by Firebase UID
-      const userSnap = await getDoc(doc(firestore, 'users', fbUser.uid));
-      let userData: User | null = null;
-
-      if (userSnap.exists()) {
-        userData = normalizeCloudDates({ id: userSnap.id, ...userSnap.data() }) as User;
-      } else {
-        // Legacy account migration: find doc matching verified Firebase Auth email
-        const legacyQ = query(
-          collection(firestore, 'users'),
-          where('email', '==', fbUser.email || email)
-        );
-        const legacySnap = await getDocs(legacyQ);
-
-        if (!legacySnap.empty) {
-          const legacyDoc = legacySnap.docs[0];
-          const cleanLegacy = normalizeCloudDates({ ...legacyDoc.data() });
-          const migratedUser: User = {
-            ...(cleanLegacy as User),
-            id: fbUser.uid,
-            firebaseUid: fbUser.uid,
-            status: (cleanLegacy.status as User['status']) || 'ACTIVE',
-            lastLoginAt: new Date(),
-            createdAt: cleanLegacy.createdAt || new Date(),
-            updatedAt: new Date(),
-          };
-          await setDoc(doc(firestore, 'users', fbUser.uid), {
-            ...sanitizeFirestorePayload(migratedUser),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          if (legacyDoc.id !== fbUser.uid) {
-            try {
-              await deleteDoc(doc(firestore, 'users', legacyDoc.id));
-            } catch {
-              // Non-fatal if cleanup restricted
-            }
-          }
-          userData = migratedUser;
-        } else if (fbUser.email === 'dubadida90@gmail.com' && fbUser.emailVerified) {
-          // Initialize first-time verified Super Admin profile
-          const adminProfile: User = {
-            id: fbUser.uid,
-            firebaseUid: fbUser.uid,
-            fullName: fbUser.displayName || 'System Administrator',
-            email: fbUser.email,
-            phone: normalizedPhone || '0000000000',
-            role: 'SUPER_ADMIN',
-            permissions: ['pos', 'inventory', 'hr', 'sales', 'loans', 'purchases', 'accounting', 'payroll'],
-            status: 'ACTIVE',
-            lastLoginAt: new Date(),
-            createdAt: new Date(),
-          };
-          await setDoc(doc(firestore, 'users', fbUser.uid), {
-            ...sanitizeFirestorePayload(adminProfile),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          userData = adminProfile;
-        }
-      }
-
-      if (!userData) {
-        await signOut(auth);
-        toast.error('No active ERP profile is linked to this account. Contact your company administrator.');
-        return;
-      }
-
-      if (userData.status === 'SUSPENDED') {
-        await signOut(auth);
-        toast.error('This account is suspended. Please contact your administrator.');
-        return;
-      }
-
-      await setDoc(
-        doc(firestore, 'users', fbUser.uid),
-        {
-          lastLoginAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-
-      await db.users.put(userData);
-
-      let company: Company | null = null;
-      if (userData.role === 'SUPER_ADMIN') {
-        const compSnap = await getDocs(collection(firestore, 'companies'));
-        for (const cDoc of compSnap.docs) {
-          const c = normalizeCloudDates({ id: cDoc.id, ...cDoc.data() }) as Company;
-          await db.companies.put(c);
-        }
-      } else if (userData.companyId) {
-        const compSnap = await getDoc(doc(firestore, 'companies', userData.companyId));
-        if (compSnap.exists()) {
-          company = normalizeCloudDates({ id: compSnap.id, ...compSnap.data() }) as Company;
-          if (company.status === 'SUSPENDED') {
-            await signOut(auth);
-            toast.error('Your company workspace is currently suspended.');
-            return;
-          }
-          await db.companies.put(company);
-          await ensureDefaultAccounts(company.id!);
-        }
-      }
-
-      await recordAuditLog({
-        companyId: company?.id || 'SYSTEM',
-        actor: userData,
-        action: 'USER_LOGIN',
-        entityType: 'USER',
-        entityId: userData.id!,
-        summary: `${userData.fullName} signed in via Firebase Authentication`,
-      });
-
-      setAuth(userData, company);
-      toast.success(`Welcome back, ${userData.fullName}`);
-      navigate('/');
+      await applySessionResolution(userCredential.user, normalizedPhone, false);
     } catch (error: any) {
       const code = error?.code || '';
       if (
+        code === 'auth/operation-not-allowed' ||
         code === 'auth/invalid-credential' ||
         code === 'auth/wrong-password' ||
         code === 'auth/user-not-found'
       ) {
-        toast.error(
-          'Invalid credentials. If you migrated from an older version, use Password Reset or ask your administrator to re-provision your account.'
-        );
-      } else if (code === 'auth/too-many-requests') {
-        toast.error('Too many failed sign-in attempts. Please wait a moment or reset your password.');
-      } else {
-        toast.error(error?.message || 'Sign in failed. Please check your credentials.');
+        setProviderDisabledNotice(true);
       }
+      toast.error(getFriendlyAuthError(error, 'login'));
       console.error('Login error:', error);
     } finally {
       setIsLoading(false);
       setIsSyncing(false);
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    if (!navigator.onLine) {
+      toast.error('An active internet connection is required to sign in with Google.');
+      return;
+    }
+
+    setIsGoogleLoading(true);
+    try {
+      const userCredential = await signInWithGooglePopup();
+      setIsSyncing(true);
+      await applySessionResolution(userCredential.user, undefined, true);
+    } catch (error: any) {
+      toast.error(getFriendlyAuthError(error, 'login'));
+      console.error('Google sign-in error:', error);
+    } finally {
+      setIsGoogleLoading(false);
+      setIsSyncing(false);
+    }
+  };
+
+  const handleCompleteGoogleOnboarding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingGoogleUser) return;
+
+    const normalizedPhone = normalizePhone(googleDetails.phone);
+    if (normalizedPhone.length < 9) {
+      toast.error('Please enter a valid phone number.');
+      return;
+    }
+    if (!googleDetails.companyName.trim()) {
+      toast.error('Company / Business Name is required.');
+      return;
+    }
+
+    setIsGoogleLoading(true);
+    try {
+      const { user, company } = await createCompanyWorkspaceForUser({
+        fbUser: pendingGoogleUser,
+        fullName: googleDetails.fullName.trim() || pendingGoogleUser.displayName || 'Workspace Owner',
+        phone: normalizedPhone,
+        companyName: googleDetails.companyName.trim(),
+        recoveryEmail: pendingGoogleUser.email || undefined,
+      });
+
+      setAuth(user, company);
+      setPendingGoogleUser(null);
+      toast.success('Business workspace created successfully.');
+      navigate('/');
+    } catch (error: any) {
+      toast.error(getFriendlyAuthError(error, 'register'));
+      console.error('Google onboarding error:', error);
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  };
+
+  const handleCancelGoogleOnboarding = async () => {
+    setPendingGoogleUser(null);
+    try {
+      await signOut(auth);
+    } catch {
+      // Ignore sign-out errors
     }
   };
 
@@ -269,7 +241,7 @@ export default function Login() {
       setIsResetOpen(false);
       setResetEmail('');
     } catch (err: any) {
-      toast.error(err?.message || 'Could not send password reset email');
+      toast.error(getFriendlyAuthError(err, 'login'));
     } finally {
       setIsSendingReset(false);
     }
@@ -295,11 +267,12 @@ export default function Login() {
           <CardHeader className="space-y-1">
             <CardTitle className="text-2xl">Sign in</CardTitle>
             <CardDescription>
-              Sign in with your registered phone number or administrator email.
+              Continue with Google or sign in with your registered phone number.
             </CardDescription>
           </CardHeader>
-          <form onSubmit={handleLogin}>
-            <CardContent className="space-y-4">
+
+          {!isSyncing && (
+            <CardContent className="space-y-4 pb-2">
               {typeof navigator !== 'undefined' && !navigator.onLine && (
                 <div className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
                   <WifiOff className="h-4 w-4 shrink-0" />
@@ -307,6 +280,52 @@ export default function Login() {
                 </div>
               )}
 
+              {providerDisabledNotice && (
+                <div className="flex flex-col gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="font-semibold">Sign-in failed (Invalid credentials or Email/Password disabled)</p>
+                      <p>
+                        Password login is not configured in this Firebase project. Click below to sign in instantly with Google.
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="w-full bg-primary text-primary-foreground hover:bg-primary/90 font-semibold mt-1"
+                    onClick={handleGoogleLogin}
+                    disabled={isGoogleLoading}
+                  >
+                    <GoogleMark />
+                    {isGoogleLoading ? 'Connecting...' : 'Sign in instantly with Google'}
+                  </Button>
+                </div>
+              )}
+
+              <Button
+                type="button"
+                className="w-full h-11 font-semibold gap-2.5 bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm"
+                onClick={handleGoogleLogin}
+                disabled={isLoading || isGoogleLoading}
+              >
+                <GoogleMark />
+                {isGoogleLoading ? 'Connecting with Google...' : 'Continue with Google (Recommended)'}
+              </Button>
+
+              <div className="relative flex items-center py-1">
+                <div className="flex-grow border-t border-border" />
+                <span className="mx-3 shrink-0 text-xs uppercase tracking-wider text-muted-foreground">
+                  Or phone / email
+                </span>
+                <div className="flex-grow border-t border-border" />
+              </div>
+            </CardContent>
+          )}
+
+          <form onSubmit={handleLogin}>
+            <CardContent className="space-y-4 pt-2">
               {isSyncing ? (
                 <div className="py-8 flex flex-col items-center gap-4 text-center">
                   <div className="h-10 w-10 border-4 border-primary border-t-transparent rounded-full animate-spin" />
@@ -363,7 +382,11 @@ export default function Login() {
             </CardContent>
             {!isSyncing && (
               <CardFooter className="flex flex-col gap-4">
-                <Button type="submit" className="w-full h-11 text-base font-semibold" disabled={isLoading}>
+                <Button
+                  type="submit"
+                  className="w-full h-11 text-base font-semibold"
+                  disabled={isLoading || isGoogleLoading}
+                >
                   {isLoading ? 'Authenticating...' : 'Sign In'}
                 </Button>
                 <div className="text-center text-sm text-muted-foreground">
@@ -416,6 +439,64 @@ export default function Login() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <Dialog
+        open={Boolean(pendingGoogleUser)}
+        onOpenChange={(open) => {
+          if (!open) void handleCancelGoogleOnboarding();
+        }}
+      >
+        <DialogContent className="sm:max-w-[440px]">
+          <DialogHeader>
+            <DialogTitle>Complete Company Registration</DialogTitle>
+            <DialogDescription>
+              Signed in as {pendingGoogleUser?.email}. No existing ERP workspace was found — enter your business details to create one now.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCompleteGoogleOnboarding} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="login-google-name">Full Name</Label>
+              <Input
+                id="login-google-name"
+                placeholder="Abebe Kebede"
+                value={googleDetails.fullName}
+                onChange={(e) => setGoogleDetails({ ...googleDetails, fullName: e.target.value })}
+                required
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="login-google-phone">Phone Number</Label>
+              <Input
+                id="login-google-phone"
+                type="tel"
+                placeholder="+2519..."
+                value={googleDetails.phone}
+                onChange={(e) => setGoogleDetails({ ...googleDetails, phone: e.target.value })}
+                required
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="login-google-company">Company / Business Name</Label>
+              <Input
+                id="login-google-company"
+                placeholder="Addis Trading PLC"
+                value={googleDetails.companyName}
+                onChange={(e) => setGoogleDetails({ ...googleDetails, companyName: e.target.value })}
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={handleCancelGoogleOnboarding}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={isGoogleLoading}>
+                {isGoogleLoading ? 'Creating Workspace...' : 'Create Workspace'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
+

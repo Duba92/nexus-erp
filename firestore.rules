@@ -109,7 +109,7 @@ service cloud.firestore {
         isValidId(data.uid) &&
         isValidString(data.email, 3, 160) &&
         (!('grantedBy' in data) || isValidString(data.grantedBy, 1, 128)) &&
-        data.createdAt is timestamp;
+        (data.createdAt is timestamp || data.createdAt == request.time);
     }
 
     function isValidCompany(data) {
@@ -132,7 +132,7 @@ service cloud.firestore {
         (!('allowedModules' in data) || (data.allowedModules is list && data.allowedModules.size() <= 20)) &&
         (!('ownerUid' in data) || isValidId(data.ownerUid)) &&
         (!('status' in data) || data.status in ['ACTIVE', 'SUSPENDED']) &&
-        data.createdAt is timestamp;
+        (data.createdAt is timestamp || data.createdAt == request.time);
     }
 
     function isValidUser(data) {
@@ -156,7 +156,7 @@ service cloud.firestore {
         (!('salary' in data) || isNonNegNumber(data.salary)) &&
         (!('status' in data) || data.status in ['ACTIVE', 'SUSPENDED']) &&
         (!('mustChangePassword' in data) || data.mustChangePassword is bool) &&
-        data.createdAt is timestamp;
+        (data.createdAt is timestamp || data.createdAt == request.time);
     }
 
     function isValidDepartment(data) {
